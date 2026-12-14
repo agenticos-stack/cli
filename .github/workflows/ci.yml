@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      - name: Pack tarball & run bin smoke verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_PACK=$(mktemp -d)
+          TMP_INSTALL=$(mktemp -d)
+          trap 'rm -rf -- "$TMP_PACK" "$TMP_INSTALL"' EXIT
+
+          TARBALL_NAME=$(npm pack --pack-destination "$TMP_PACK" | tail -n 1)
+          TARBALL="$TMP_PACK/$TARBALL_NAME"
+          test -f "$TARBALL"
+
+          TAR_LIST=$(tar -tzf "$TARBALL")
+          echo "$TAR_LIST"
+          echo "$TAR_LIST" | grep -qx 'package/dist/bin.js'
+          echo "$TAR_LIST" | grep -qx 'package/LICENSE'
+          echo "$TAR_LIST" | grep -qx 'package/README.md'
+          if echo "$TAR_LIST" | grep -qE '\.test\.'; then
+            echo "::error::Packed tarball unexpectedly contains test files"
+            exit 1
+          fi
+
+          npm install --prefix "$TMP_INSTALL" --no-save "$TARBALL"
+          BIN_PATH="$TMP_INSTALL/node_modules/.bin/agenticos"
+          test -x "$BIN_PATH"
+          test "$("$BIN_PATH" --version)" = "$(node -p "require('./package.json').version")"
+          "$BIN_PATH" --help
+          "$BIN_PATH" validate --help

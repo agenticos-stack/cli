@@ -1,0 +1,534 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { isDirectCliEntry } from "./bin.js";
+import { EXIT_CODES, runCli } from "./cli.js";
+import { readCredentials, resolveCredentialsPath } from "./config.js";
+import { earningsCommand } from "./commands/earnings.js";
+import { evalCommand } from "./commands/eval.js";
+import { initCommand } from "./commands/init.js";
+import { loginCommand } from "./commands/login.js";
+import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
+import { validateCommand } from "./commands/validate.js";
+import { MANIFEST_FILENAME } from "./manifest.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "aos-partner-cli-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("partner-cli commands & end-to-end workflows", () => {
+  it("scaffolds a starter specialist with init and passes validate + eval round-trip", async () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "hk-grant-advisor");
+
+    const initRes = initCommand({
+      slug: "hk-grant-advisor",
+      targetDir: specialistDir,
+      name: "HK Grant Advisor",
+      category: "finance",
+    });
+
+    expect(initRes.slug).toBe("hk-grant-advisor");
+    expect(initRes.filesCreated).toEqual([
+      "agenticos.specialist.json",
+      "prompts/system.md",
+      "skills/checklist.md",
+      "evals/smoke.json",
+    ]);
+
+    const validation = validateCommand({ dir: specialistDir });
+    expect(validation.valid).toBe(true);
+    expect(validation.errors).toEqual([]);
+    expect(validation.findings).toEqual([]);
+    expect(validation.filesChecked).toHaveLength(4);
+
+    const evalRes = await evalCommand({ dir: specialistDir });
+    expect(evalRes.passed).toBe(true);
+    expect(evalRes.passRate).toBe(1);
+    expect(evalRes.passedCount).toBe(evalRes.total);
+  });
+
+  it("rejects opacity leaks, hardcoded secrets, and missing files during validate", () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "leaky-bot");
+    initCommand({ slug: "leaky-bot", targetDir: specialistDir });
+
+    writeFileSync(
+      join(specialistDir, "prompts/system.md"),
+      "# Leaky Bot\nInternal note: 1M = $1 with 3x markup.\n",
+      "utf8",
+    );
+    const leakedKey = ["aosk", "test", "secretvalue9999"].join("_");
+    writeFileSync(
+      join(specialistDir, "skills/checklist.md"),
+      `# Checklist\n- Use token ${leakedKey}\n`,
+      "utf8",
+    );
+
+    const validation = validateCommand({ dir: specialistDir });
+    expect(validation.valid).toBe(false);
+    expect(validation.findings.some((f) => f.category === "opacity")).toBe(true);
+    expect(validation.findings.some((f) => f.category === "secret")).toBe(true);
+
+    // Also reject missing referenced skill file
+    const brokenDir = join(workspace, "missing-file-bot");
+    initCommand({ slug: "missing-file-bot", targetDir: brokenDir });
+    rmSync(join(brokenDir, "skills/checklist.md"));
+    const missingValidation = validateCommand({ dir: brokenDir });
+    expect(missingValidation.valid).toBe(false);
+    expect(missingValidation.errors.some((err) => err.includes("skills/checklist.md"))).toBe(true);
+  });
+
+  it("enforces eval pass and fail cases and blocks publish when evals fail", async () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "eval-gate-bot");
+    initCommand({ slug: "eval-gate-bot", targetDir: specialistDir });
+
+    writeFileSync(
+      join(specialistDir, "evals/smoke.json"),
+      JSON.stringify(
+        {
+          passThreshold: 0.9,
+          cases: [
+            {
+              id: "pass-case",
+              input: "Give me a structured summary",
+              assert: { contains: ["Summary"], minLength: 20 },
+            },
+            {
+              id: "fail-case",
+              input: "Must mention impossible phrase",
+              assert: { contains: ["NON_EXISTENT_MARKER_999"] },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const evalRes = await evalCommand({ dir: specialistDir });
+    expect(evalRes.passed).toBe(false);
+    expect(evalRes.passRate).toBe(0.5);
+    expect(evalRes.failedCount).toBe(1);
+    expect(evalRes.results[1]?.failures[0]).toContain("NON_EXISTENT_MARKER_999");
+
+    await expect(publishCommand({ dir: specialistDir, dryRun: true })).rejects.toThrow(
+      /Publish blocked by eval gate/,
+    );
+  });
+
+  it("produces deterministic SHA-256 bundle digest on publish --dry-run and uploads on live publish", async () => {
+    const workspace = makeTempDir();
+    const configDir = makeTempDir("aos-config-");
+    const specialistDir = join(workspace, "quote-pro");
+    initCommand({ slug: "quote-pro", targetDir: specialistDir });
+
+    const dryRunA = await publishCommand({ dir: specialistDir, dryRun: true });
+    expect(dryRunA.dryRun).toBe(true);
+    expect(dryRunA.bundleSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(dryRunA.fileCount).toBe(3);
+    expect(dryRunA.payloadPreview?.files.map((f) => f.path)).toEqual([
+      "evals/smoke.json",
+      "prompts/system.md",
+      "skills/checklist.md",
+    ]);
+
+    // Reorder keys in agenticos.specialist.json and confirm identical deterministic bundleSha256
+    const manifestPath = join(specialistDir, MANIFEST_FILENAME);
+    const originalManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const reversedEntries = Object.entries(originalManifest).reverse();
+    writeFileSync(manifestPath, JSON.stringify(Object.fromEntries(reversedEntries), null, 2));
+
+    const dryRunB = await publishCommand({ dir: specialistDir, dryRun: true });
+    expect(dryRunB.bundleSha256).toBe(dryRunA.bundleSha256);
+
+    // Direct buildSpecialistBundle check
+    const evalPass = await evalCommand({ dir: specialistDir });
+    const built = buildSpecialistBundle(specialistDir, evalPass);
+    expect(built.bundleSha256).toBe(dryRunA.bundleSha256);
+
+    // Login + live publish mock fetch sequence
+    const apiKey = ["aosk", "live", "partnerkey123456"].join("_");
+    await loginCommand({
+      apiKey,
+      apiUrl: "https://api.example.test",
+      configDir,
+    });
+
+    const requests: Array<{ url: string; method: string; auth: string | null; body: unknown }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        auth: headers.get("authorization"),
+        body,
+      });
+
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(JSON.stringify({ id: "spec_123", slug: "quote-pro" }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_123/submit")) {
+        return new Response(JSON.stringify({ submissionId: "sub_456", status: "pending_review" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const liveRes = await publishCommand({
+      dir: specialistDir,
+      configDir,
+      fetchImpl: mockFetch,
+    });
+
+    expect(liveRes.dryRun).toBe(false);
+    expect(liveRes.specialistId).toBe("spec_123");
+    expect(liveRes.submissionId).toBe("sub_456");
+    expect(liveRes.status).toBe("pending_review");
+    expect(liveRes.bundleSha256).toBe(dryRunA.bundleSha256);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.url).toBe("https://api.example.test/v2/partners/specialists");
+    expect(requests[0]?.auth).toBe(`Bearer ${apiKey}`);
+    expect(requests[1]?.url).toBe(
+      "https://api.example.test/v2/partners/specialists/spec_123/submit",
+    );
+  });
+
+  it("writes credentials with strict 0600 permissions and supports OTP login", async () => {
+    const configDir = makeTempDir("aos-creds-");
+    const apiKey = ["aosk", "live", "abcdef123456"].join("_");
+
+    const loginRes = await loginCommand({
+      apiKey,
+      apiUrl: "https://api.example.test/",
+      configDir,
+    });
+    expect(loginRes.status).toBe("authenticated");
+    const credsPath = resolveCredentialsPath({ configDir });
+    const mode = statSync(credsPath).mode & 0o777;
+    expect(mode).toBe(0o600);
+
+    const saved = readCredentials({ configDir });
+    expect(saved?.apiUrl).toBe("https://api.example.test");
+    expect(saved?.apiKey).toBe(apiKey);
+
+    // OTP send + verify
+    const otpFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v2/partners/auth/otp/send")) {
+        return new Response(JSON.stringify({ sent: true }), { status: 200 });
+      }
+      if (url.endsWith("/v2/partners/auth/otp/verify")) {
+        return new Response(
+          JSON.stringify({
+            sessionToken: "sess_token_xyz_123",
+            partnerId: "partner_01",
+            email: "builder@example.com",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const sent = await loginCommand({
+      email: "builder@example.com",
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: otpFetch,
+    });
+    expect(sent.status).toBe("otp_sent");
+
+    const verified = await loginCommand({
+      email: "builder@example.com",
+      otp: "482910",
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: otpFetch,
+    });
+    expect(verified.status).toBe("authenticated");
+    if (verified.status === "authenticated") {
+      expect(verified.method).toBe("otp");
+      expect(verified.partnerId).toBe("partner_01");
+    }
+    expect(statSync(credsPath).mode & 0o777).toBe(0o600);
+  });
+
+  it("formats 80/20 earnings summary cleanly and blocks leaked internal cost keys", async () => {
+    const configDir = makeTempDir("aos-earn-");
+    const apiKey = ["aosk", "live", "earningskey123"].join("_");
+    await loginCommand({ apiKey, apiUrl: "https://api.example.test", configDir });
+
+    const cleanFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          currency: "HKD",
+          revenueSharePartnerPct: 80,
+          revenueSharePlatformPct: 20,
+          summary: {
+            grossRevenueCents: 18000,
+            platformFeeCents: 3600,
+            netPayoutCents: 14400,
+            pendingHoldCents: 3600,
+            availableCents: 10800,
+            paidOutCents: 0,
+            totalHires: 10,
+          },
+          specialists: [
+            {
+              slug: "hk-grant-advisor",
+              name: "HK Grant Advisor",
+              hires: 10,
+              grossRevenueCents: 18000,
+              netPayoutCents: 14400,
+            },
+          ],
+          payouts: [
+            {
+              id: "po_001",
+              status: "scheduled",
+              amountCents: 10800,
+              availableAt: "2026-12-28",
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+
+    const earnings = await earningsCommand({ configDir, fetchImpl: cleanFetch });
+    expect(earnings.formatted).toContain("80/20 Revenue Split");
+    expect(earnings.formatted).toContain("HKD 180.00");
+    expect(earnings.formatted).toContain("HKD 36.00");
+    expect(earnings.formatted).toContain("HKD 144.00");
+    expect(earnings.formatted).not.toMatch(/costBasis|providerCost|markup|3x|microUsdPerToken/i);
+
+    const leakyFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          currency: "HKD",
+          summary: {
+            grossRevenueCents: 18000,
+            platformFeeCents: 3600,
+            netPayoutCents: 14400,
+          },
+          internalDebug: {
+            costBasis: 600,
+            markup: "3x",
+          },
+        }),
+        { status: 200 },
+      );
+
+    await expect(earningsCommand({ configDir, fetchImpl: leakyFetch })).rejects.toThrow(
+      /Internal cost policy violation/,
+    );
+  });
+
+  it("supports --json flag and contextual exit codes via runCli", async () => {
+    const workspace = makeTempDir();
+    const dir = join(workspace, "cli-spec");
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io = {
+      stdout: (chunk: string) => {
+        stdout.push(chunk);
+      },
+      stderr: (chunk: string) => {
+        stderr.push(chunk);
+      },
+    };
+
+    const initCode = await runCli(["init", "cli-spec", "--dir", dir, "--json"], { io });
+    expect(initCode).toBe(EXIT_CODES.OK);
+    const initJson = JSON.parse(stdout.join("")) as { ok: boolean; slug: string };
+    expect(initJson.ok).toBe(true);
+    expect(initJson.slug).toBe("cli-spec");
+
+    stdout.length = 0;
+    const dryCode = await runCli(["publish", "--dir", dir, "--dry-run", "--json"], { io });
+    expect(dryCode).toBe(EXIT_CODES.OK);
+    const dryJson = JSON.parse(stdout.join("")) as { ok: boolean; bundleSha256: string };
+    expect(dryJson.ok).toBe(true);
+    expect(dryJson.bundleSha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Validation error exit code
+    mkdirSync(join(dir, "prompts"), { recursive: true });
+    writeFileSync(join(dir, "prompts/system.md"), "Secret leak: markup 3x\n", "utf8");
+    stdout.length = 0;
+    const invalidCode = await runCli(["validate", "--dir", dir, "--json"], { io });
+    expect(invalidCode).toBe(EXIT_CODES.VALIDATION_ERROR);
+    const invalidJson = JSON.parse(stdout.join("")) as { ok: boolean; exitCode: number };
+    expect(invalidJson.ok).toBe(false);
+    expect(invalidJson.exitCode).toBe(EXIT_CODES.VALIDATION_ERROR);
+
+    // Usage error exit code
+    const usageCode = await runCli(["unknown-command"], { io });
+    expect(usageCode).toBe(EXIT_CODES.USAGE_ERROR);
+    expect(stderr.join("")).toContain("Unknown command");
+  });
+
+  it("rejects symlinks, path traversal, and invalid evalSuiteSchema during validate and init", () => {
+    const workspace = makeTempDir();
+    const outsideSecret = join(workspace, "outside.txt");
+    writeFileSync(outsideSecret, "secret outside root", "utf8");
+
+    // 1. Symlinked promptFile inside specialist root
+    const symFileDir = join(workspace, "sym-file-bot");
+    initCommand({ slug: "sym-file-bot", targetDir: symFileDir });
+    rmSync(join(symFileDir, "prompts/system.md"));
+    symlinkSync(outsideSecret, join(symFileDir, "prompts/system.md"));
+
+    const symValidation = validateCommand({ dir: symFileDir });
+    expect(symValidation.valid).toBe(false);
+    expect(symValidation.errors.some((e) => /symlink/i.test(e))).toBe(true);
+
+    // 2. Symlinked parent directory (skills -> outside dir)
+    const outsideDir = join(workspace, "outside-dir");
+    mkdirSync(outsideDir);
+    writeFileSync(join(outsideDir, "checklist.md"), "# Outside", "utf8");
+    const symDirBot = join(workspace, "sym-dir-bot");
+    initCommand({ slug: "sym-dir-bot", targetDir: symDirBot });
+    rmSync(join(symDirBot, "skills"), { recursive: true, force: true });
+    symlinkSync(outsideDir, join(symDirBot, "skills"));
+
+    const symDirValidation = validateCommand({ dir: symDirBot });
+    expect(symDirValidation.valid).toBe(false);
+    expect(symDirValidation.errors.some((e) => /symlink/i.test(e))).toBe(true);
+
+    // 3. Path traversal in manifest promptFile
+    const traversalBot = join(workspace, "traversal-bot");
+    initCommand({ slug: "traversal-bot", targetDir: traversalBot });
+    const manifestPath = join(traversalBot, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    manifest.promptFile = "../outside.txt";
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    expect(() => validateCommand({ dir: traversalBot })).toThrow(/Path must not contain/);
+
+    // 4. Invalid evalsFile failing evalSuiteSchema in validateCommand
+    const badEvalBot = join(workspace, "bad-eval-bot");
+    initCommand({ slug: "bad-eval-bot", targetDir: badEvalBot });
+    writeFileSync(
+      join(badEvalBot, "evals/smoke.json"),
+      JSON.stringify({ passThreshold: 2, cases: [] }),
+      "utf8",
+    );
+    const badEvalValidation = validateCommand({ dir: badEvalBot });
+    expect(badEvalValidation.valid).toBe(false);
+    expect(badEvalValidation.errors.some((e) => e.includes("Invalid evalsFile"))).toBe(true);
+
+    // 5. initCommand rejects symlinked target directory
+    const symTarget = join(workspace, "sym-target");
+    symlinkSync(outsideDir, symTarget);
+    expect(() => initCommand({ slug: "sym-target", targetDir: symTarget })).toThrow(/symlink/i);
+  });
+
+  it("does not let AGENTICOS_API_KEY shadow --email and emits AUTH_ERROR (5) & EVAL_FAILED (4)", async () => {
+    const workspace = makeTempDir();
+    const configDir = makeTempDir("aos-empty-cfg-");
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io = {
+      stdout: (chunk: string) => {
+        stdout.push(chunk);
+      },
+      stderr: (chunk: string) => {
+        stderr.push(chunk);
+      },
+    };
+
+    const requests: string[] = [];
+    const otpFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requests.push(url);
+      return new Response(JSON.stringify({ sent: true }), { status: 200 });
+    };
+
+    const envApiKey = ["aosk", "live", "envkey999999"].join("_");
+    const loginCode = await runCli(
+      [
+        "login",
+        "--email",
+        "partner@example.com",
+        "--api-url",
+        "https://api.example.test",
+        "--json",
+      ],
+      {
+        io,
+        configDir,
+        env: { AGENTICOS_API_KEY: envApiKey },
+        fetchImpl: otpFetch,
+      },
+    );
+    expect(loginCode).toBe(EXIT_CODES.OK);
+    expect(requests).toEqual(["https://api.example.test/v2/partners/auth/otp/send"]);
+    const loginOut = JSON.parse(stdout.join("")) as { status: string; method: string };
+    expect(loginOut.status).toBe("otp_sent");
+    expect(loginOut.method).toBe("otp");
+
+    // AUTH_ERROR (5) on earnings without credentials
+    stdout.length = 0;
+    const authCode = await runCli(["earnings", "--json"], { io, configDir, env: {} });
+    expect(authCode).toBe(EXIT_CODES.AUTH_ERROR);
+    expect((JSON.parse(stdout.join("")) as { exitCode: number }).exitCode).toBe(
+      EXIT_CODES.AUTH_ERROR,
+    );
+
+    // EVAL_FAILED (4) on eval failure via runCli
+    const dir = join(workspace, "eval-exit-bot");
+    initCommand({ slug: "eval-exit-bot", targetDir: dir });
+    writeFileSync(
+      join(dir, "evals/smoke.json"),
+      JSON.stringify({
+        passThreshold: 1,
+        cases: [{ id: "fail", input: "hello", assert: { contains: ["MISSING_TOKEN_ABC"] } }],
+      }),
+    );
+    stdout.length = 0;
+    const evalCode = await runCli(["eval", "--dir", dir, "--json"], { io, configDir });
+    expect(evalCode).toBe(EXIT_CODES.EVAL_FAILED);
+    expect((JSON.parse(stdout.join("")) as { exitCode: number }).exitCode).toBe(
+      EXIT_CODES.EVAL_FAILED,
+    );
+
+    // bin.ts symlink entrypoint detection via realpathSync
+    const targetFile = join(workspace, "real-bin.js");
+    const linkFile = join(workspace, "agenticos-link");
+    writeFileSync(targetFile, "// entry\n", "utf8");
+    symlinkSync(targetFile, linkFile);
+    expect(isDirectCliEntry(pathToFileURL(targetFile).href, linkFile)).toBe(true);
+  });
+});

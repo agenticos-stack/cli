@@ -1,0 +1,290 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { DEFAULT_API_URL, readCredentials, type ConfigLocationOptions } from "../config.js";
+import { CliError, EXIT_CODES } from "../errors.js";
+import type { SpecialistManifest } from "../manifest.js";
+import { assertNoInternalCostLeak } from "../security.js";
+import { loadSpecialistBundle } from "../specialist-runtime.js";
+import { evalCommand, type EvalCommandResult, type EvalEvaluator } from "./eval.js";
+import { validateCommand } from "./validate.js";
+
+/** Bundled file entry included in the deterministic publish payload. */
+export type DeterministicBundleFile = {
+  path: string;
+  bytes: number;
+  sha256: string;
+  content: string;
+};
+
+/** Deterministic JSON bundle uploaded to the Partner API. */
+export type SpecialistBundlePayload = {
+  schemaVersion: 1;
+  manifest: SpecialistManifest;
+  files: DeterministicBundleFile[];
+  evalSummary: {
+    passed: true;
+    passRate: number;
+    threshold: number;
+    total: number;
+    passedCount: number;
+  };
+};
+
+/** Options for `agenticos publish`. */
+export type PublishCommandOptions = ConfigLocationOptions & {
+  dir?: string | undefined;
+  dryRun?: boolean | undefined;
+  apiUrl?: string | undefined;
+  apiKey?: string | undefined;
+  threshold?: number | undefined;
+  evaluator?: EvalEvaluator | undefined;
+  fetchImpl?: typeof fetch | undefined;
+};
+
+/** Result emitted by `publishCommand`. */
+export type PublishCommandResult = {
+  dryRun: boolean;
+  slug: string;
+  roleId: string;
+  bundleSha256: string;
+  fileCount: number;
+  totalBytes: number;
+  specialistId?: string | undefined;
+  submissionId?: string | undefined;
+  status: string;
+  evalSummary: SpecialistBundlePayload["evalSummary"];
+  payloadPreview?: SpecialistBundlePayload | undefined;
+};
+
+const createSpecialistResponseSchema = z.object({
+  id: z.string().min(1).optional(),
+  specialistId: z.string().min(1).optional(),
+  slug: z.string().min(1).optional(),
+});
+
+const submitSpecialistResponseSchema = z.object({
+  status: z.string().min(1).optional(),
+  submissionId: z.string().min(1).optional(),
+  id: z.string().min(1).optional(),
+});
+
+/** Recursively sort object keys so JSON serialization is byte-for-byte deterministic. */
+export function canonicalizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJson(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, val]) => val !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    const sorted: Record<string, unknown> = {};
+    for (const [key, val] of entries) {
+      sorted[key] = canonicalizeJson(val);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function sha256Hex(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+/** Build deterministic sorted bundle JSON and its SHA-256 digest from validated specialist files. */
+export function buildSpecialistBundle(
+  dir: string | undefined,
+  evalResult: EvalCommandResult,
+): {
+  bundle: SpecialistBundlePayload;
+  canonicalJson: string;
+  bundleSha256: string;
+  totalBytes: number;
+} {
+  if (!evalResult.passed) {
+    throw new CliError(
+      EXIT_CODES.EVAL_FAILED,
+      `Cannot bundle specialist: eval pass rate ${(evalResult.passRate * 100).toFixed(1)}% is below threshold ${(evalResult.threshold * 100).toFixed(1)}%`,
+    );
+  }
+
+  const loaded = loadSpecialistBundle(dir);
+  const rawEntries: Array<{ path: string; content: string }> = [
+    { path: loaded.manifest.promptFile, content: loaded.promptContent },
+    ...loaded.skills.map((skill) => ({ path: skill.path, content: skill.content })),
+    { path: loaded.manifest.evalsFile, content: loaded.evalsContent },
+  ];
+
+  rawEntries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  const seenPaths = new Set<string>();
+  const files: DeterministicBundleFile[] = [];
+  let totalBytes = 0;
+
+  for (const entry of rawEntries) {
+    if (seenPaths.has(entry.path)) continue;
+    seenPaths.add(entry.path);
+    const bytes = Buffer.byteLength(entry.content, "utf8");
+    totalBytes += bytes;
+    files.push({
+      path: entry.path,
+      bytes,
+      sha256: sha256Hex(entry.content),
+      content: entry.content,
+    });
+  }
+
+  const payload: SpecialistBundlePayload = {
+    schemaVersion: 1,
+    manifest: loaded.manifest,
+    files,
+    evalSummary: {
+      passed: true,
+      passRate: evalResult.passRate,
+      threshold: evalResult.threshold,
+      total: evalResult.total,
+      passedCount: evalResult.passedCount,
+    },
+  };
+
+  const canonicalBundle = canonicalizeJson(payload) as SpecialistBundlePayload;
+  const canonicalJson = JSON.stringify(canonicalBundle);
+  assertNoInternalCostLeak(canonicalJson, "publish-bundle");
+  const bundleSha256 = sha256Hex(canonicalJson);
+
+  return {
+    bundle: canonicalBundle,
+    canonicalJson,
+    bundleSha256,
+    totalBytes,
+  };
+}
+
+/**
+ * Validate, evaluate, bundle deterministically with SHA-256, and either preview (`--dry-run`)
+ * or publish + submit the specialist to the AgenticOS Partner API.
+ */
+export async function publishCommand(
+  options: PublishCommandOptions = {},
+): Promise<PublishCommandResult> {
+  const validation = validateCommand({ dir: options.dir });
+  if (!validation.valid || !validation.manifest) {
+    const details = [
+      ...validation.errors,
+      ...validation.findings.map(
+        (finding) => `${finding.file}:${finding.line} [${finding.ruleId}] ${finding.message}`,
+      ),
+    ];
+    throw new CliError(
+      EXIT_CODES.VALIDATION_ERROR,
+      `Specialist validation failed:\n  - ${details.join("\n  - ")}`,
+      { errors: validation.errors, findings: validation.findings },
+    );
+  }
+
+  const evalResult = await evalCommand({
+    dir: options.dir,
+    threshold: options.threshold,
+    evaluator: options.evaluator,
+  });
+  if (!evalResult.passed) {
+    const failedCases = evalResult.results
+      .filter((entry) => !entry.passed)
+      .map((entry) => `${entry.id}: ${entry.failures.join("; ")}`);
+    throw new CliError(
+      EXIT_CODES.EVAL_FAILED,
+      `Publish blocked by eval gate (${evalResult.passedCount}/${evalResult.total} passed, threshold ${(evalResult.threshold * 100).toFixed(0)}%):\n  - ${failedCases.join("\n  - ")}`,
+      evalResult,
+    );
+  }
+
+  const { bundle, bundleSha256, totalBytes } = buildSpecialistBundle(options.dir, evalResult);
+
+  if (options.dryRun) {
+    return {
+      dryRun: true,
+      slug: bundle.manifest.slug,
+      roleId: bundle.manifest.roleId,
+      bundleSha256,
+      fileCount: bundle.files.length,
+      totalBytes,
+      status: "dry_run",
+      evalSummary: bundle.evalSummary,
+      payloadPreview: bundle,
+    };
+  }
+
+  const credentials = readCredentials(options);
+  const authToken = options.apiKey?.trim() || credentials?.apiKey || credentials?.sessionToken;
+  if (!authToken) {
+    throw new CliError(
+      EXIT_CODES.AUTH_ERROR,
+      'Authentication required: run "agenticos login" or pass --api-key <aosk_...>',
+    );
+  }
+  const apiUrl = (options.apiUrl?.trim() || credentials?.apiUrl || DEFAULT_API_URL).replace(
+    /\/+$/,
+    "",
+  );
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const createResponse = await fetchFn(`${apiUrl}/v2/partners/specialists`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${authToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      manifest: bundle.manifest,
+      bundleSha256,
+      bundle,
+      evalSummary: bundle.evalSummary,
+    }),
+  });
+  if (!createResponse.ok) {
+    const exitCode =
+      createResponse.status === 401 || createResponse.status === 403
+        ? EXIT_CODES.AUTH_ERROR
+        : EXIT_CODES.RUNTIME_ERROR;
+    throw new CliError(exitCode, `Specialist upload failed (HTTP ${createResponse.status})`);
+  }
+
+  const created = createSpecialistResponseSchema.parse(await createResponse.json());
+  const specialistId = created.specialistId ?? created.id ?? created.slug ?? bundle.manifest.slug;
+
+  const submitResponse = await fetchFn(
+    `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/submit`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ bundleSha256 }),
+    },
+  );
+  if (!submitResponse.ok) {
+    const exitCode =
+      submitResponse.status === 401 || submitResponse.status === 403
+        ? EXIT_CODES.AUTH_ERROR
+        : EXIT_CODES.RUNTIME_ERROR;
+    throw new CliError(exitCode, `Specialist submission failed (HTTP ${submitResponse.status})`);
+  }
+
+  const submitted = submitSpecialistResponseSchema.parse(await submitResponse.json());
+  return {
+    dryRun: false,
+    slug: bundle.manifest.slug,
+    roleId: bundle.manifest.roleId,
+    bundleSha256,
+    fileCount: bundle.files.length,
+    totalBytes,
+    specialistId,
+    ...((submitted.submissionId ?? submitted.id)
+      ? { submissionId: submitted.submissionId ?? submitted.id }
+      : {}),
+    status: submitted.status ?? "submitted",
+    evalSummary: bundle.evalSummary,
+  };
+}
