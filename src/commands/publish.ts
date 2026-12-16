@@ -282,7 +282,7 @@ export async function publishCommand(
     created.slug ??
     created.data?.specialist?.slug ??
     bundle.manifest.slug;
-  const previewUrl = `https://chat.agenticos.hk/?agent=${encodeURIComponent(bundle.manifest.roleId)}`;
+  const previewUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(bundle.manifest.roleId)}`;
 
   if (options.draft) {
     return {

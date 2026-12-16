@@ -221,7 +221,7 @@ export async function testCommand(options: TestCommandOptions): Promise<TestComm
   const mcpUrl = (
     options.mcpUrl?.trim() || defaultMcpUrlForApiUrl(options.apiUrl?.trim() || credentials?.apiUrl)
   ).replace(/\/+$/, "");
-  const previewUrl = `https://chat.agenticos.hk/?agent=${encodeURIComponent(roleId)}`;
+  const previewUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(roleId)}`;
   const fetchFn = options.fetchImpl ?? fetch;
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 

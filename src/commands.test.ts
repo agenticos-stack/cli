@@ -889,7 +889,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(draftCode).toBe(EXIT_CODES.OK);
     expect(seenUrls).toEqual(["https://api.example.test/v2/partners/specialists"]);
     expect(stdout.join("")).toContain('Saved draft "sake-preview-bot"');
-    expect(stdout.join("")).toContain("https://chat.agenticos.hk/?agent=sake-preview-bot");
+    expect(stdout.join("")).toContain("https://chat.agenticos.hk/r/sake-preview-bot");
 
     // Also test direct publishCommand with draft: true
     const draftRes = await publishCommand({
@@ -901,7 +901,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
     });
     expect(draftRes.draft).toBe(true);
     expect(draftRes.status).toBe("draft");
-    expect(draftRes.previewUrl).toBe("https://chat.agenticos.hk/?agent=sake-preview-bot");
+    expect(draftRes.previewUrl).toBe("https://chat.agenticos.hk/r/sake-preview-bot");
 
     // 2. test command polls running MCP run via get_run_status
     const polled = await testCommand({
@@ -914,7 +914,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(pollCalls).toBe(1);
     expect(polled.text).toBe("Found Dassai 23 HK$540 in stock.");
     expect(polled.weightedTokens).toBe(510);
-    expect(polled.previewUrl).toBe("https://chat.agenticos.hk/?agent=sake-preview-bot");
+    expect(polled.previewUrl).toBe("https://chat.agenticos.hk/r/sake-preview-bot");
 
     // 3. runCli test handles SSE responses cleanly
     stdout.length = 0;
