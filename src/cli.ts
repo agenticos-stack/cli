@@ -40,7 +40,16 @@ const VALUE_FLAGS = new Set([
   "threshold",
 ]);
 
-const BOOLEAN_FLAGS = new Set(["dry-run", "force", "help", "json", "verify", "version"]);
+const BOOLEAN_FLAGS = new Set([
+  "dry-run",
+  "force",
+  "help",
+  "json",
+  "no-browser",
+  "verify",
+  "version",
+  "web",
+]);
 
 function readCliVersion(): string {
   try {
@@ -139,7 +148,7 @@ export function cliHelpText(): string {
     "  agenticos <command> [options]",
     "",
     "Commands:",
-    "  login                  Authenticate with --api-key <aosk_...> or --email <addr> [--otp <code>]",
+    "  login                  Authenticate via Browser OAuth (default), --api-key, or --email [--otp]",
     "  init <slug>            Scaffold a starter specialist directory",
     "  validate               Validate manifest, files, and opacity/secret security rules",
     "  eval                   Execute specialist eval suite and enforce pass threshold",
@@ -238,14 +247,31 @@ export async function runCli(
   try {
     switch (command) {
       case "login": {
+        const web = boolFlag(parsed.flags, "web");
+        const noBrowser = boolFlag(parsed.flags, "no-browser");
         const email = stringFlag(parsed.flags, "email");
         const explicitApiKey = stringFlag(parsed.flags, "api-key");
+        const apiKey = web ? undefined : explicitApiKey ?? (email ? undefined : env.AGENTICOS_API_KEY);
+        const promptSink = parsed.json ? io.stderr : io.stdout;
         const result = await loginCommand({
           apiUrl: stringFlag(parsed.flags, "api-url"),
-          apiKey: explicitApiKey ?? (email ? undefined : env.AGENTICOS_API_KEY),
+          apiKey,
           email,
           otp: stringFlag(parsed.flags, "otp"),
           verify: boolFlag(parsed.flags, "verify"),
+          web,
+          noBrowser,
+          onPrompt: (info) => {
+            promptSink(
+              [
+                `One-time confirmation code: ${info.userCode}`,
+                `Open this URL in your browser to authorize CLI login:`,
+                `  ${info.verificationUriComplete}`,
+                `Waiting for approval (expires in ${Math.round(info.expiresIn / 60)} min)...`,
+                "",
+              ].join("\n"),
+            );
+          },
           configDir,
           env,
           fetchImpl,

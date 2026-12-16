@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { hostname } from "node:os";
 import { z } from "zod";
 import {
   DEFAULT_API_URL,
@@ -23,6 +25,43 @@ const apiKeyVerifyResponseSchema = z.object({
   email: z.string().email().optional(),
 });
 
+const deviceStartResponseSchema = z.object({
+  deviceCode: z.string().min(16),
+  userCode: z.string().min(4),
+  verificationUri: z.string().url(),
+  verificationUriComplete: z.string().url(),
+  expiresIn: z.number().int().positive(),
+  interval: z.number().int().positive(),
+});
+
+const devicePollResponseSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("authorization_pending"),
+    interval: z.number().int().positive().optional(),
+  }),
+  z.object({
+    status: z.literal("approved"),
+    apiKey: z.string().min(8),
+    keyPrefix: z.string().optional(),
+    partnerId: z.string().min(1),
+    email: z.string().email(),
+  }),
+  z.object({
+    status: z.literal("access_denied"),
+  }),
+  z.object({
+    status: z.literal("expired"),
+  }),
+]);
+
+/** Browser device-code details emitted to the user before polling. */
+export type BrowserDevicePromptInfo = {
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete: string;
+  expiresIn: number;
+};
+
 /** Options for `agenticos login`. */
 export type LoginCommandOptions = ConfigLocationOptions & {
   apiUrl?: string | undefined;
@@ -30,6 +69,12 @@ export type LoginCommandOptions = ConfigLocationOptions & {
   email?: string | undefined;
   otp?: string | undefined;
   verify?: boolean | undefined;
+  web?: boolean | undefined;
+  noBrowser?: boolean | undefined;
+  label?: string | undefined;
+  onPrompt?: ((info: BrowserDevicePromptInfo) => void) | undefined;
+  openBrowser?: ((url: string) => void) | undefined;
+  sleepImpl?: ((ms: number) => Promise<void>) | undefined;
   fetchImpl?: typeof fetch | undefined;
 };
 
@@ -37,7 +82,7 @@ export type LoginCommandOptions = ConfigLocationOptions & {
 export type LoginCommandResult =
   | {
       status: "authenticated";
-      method: "api_key" | "otp";
+      method: "api_key" | "otp" | "browser_oauth";
       apiUrl: string;
       credentialsPath: string;
       maskedCredential: string;
@@ -50,6 +95,47 @@ export type LoginCommandResult =
       apiUrl: string;
       email: string;
     };
+
+function unwrapApiEnvelope(payload: unknown): unknown {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "ok" in payload &&
+    "data" in payload &&
+    (payload as { ok: unknown }).ok === true
+  ) {
+    return (payload as { data: unknown }).data;
+  }
+  return payload;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function defaultOpenBrowser(url: string): void {
+  try {
+    const platform = process.platform;
+    let cmd: string | null = null;
+    let args: string[] = [];
+    if (platform === "darwin") {
+      cmd = "open";
+      args = [url];
+    } else if (platform === "win32") {
+      cmd = "cmd";
+      args = ["/c", "start", "", url];
+    } else if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
+      cmd = "xdg-open";
+      args = [url];
+    }
+    if (!cmd) return;
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // Non-fatal on headless/SSH hosts where no desktop browser exists.
+  }
+}
 
 function normalizeApiUrl(rawUrl?: string, existingUrl?: string): string {
   const candidate = rawUrl?.trim() || existingUrl || DEFAULT_API_URL;
@@ -71,6 +157,13 @@ export async function loginCommand(options: LoginCommandOptions): Promise<LoginC
 
   const apiKey = options.apiKey?.trim();
   const rawEmail = options.email?.trim();
+
+  if (options.web && (apiKey || rawEmail)) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      "Pass --web alone for browser login, or pass --api-key / --email",
+    );
+  }
 
   if (apiKey && rawEmail) {
     throw new CliError(
@@ -134,9 +227,102 @@ export async function loginCommand(options: LoginCommandOptions): Promise<LoginC
   }
 
   if (!rawEmail) {
+    const deviceLabel = options.label?.trim() || `CLI (${hostname()})`;
+    const startResponse = await fetchFn(`${apiUrl}/v2/partners/auth/device/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ label: deviceLabel.slice(0, 64) }),
+    });
+    if (!startResponse.ok) {
+      throw new CliError(
+        EXIT_CODES.RUNTIME_ERROR,
+        `Failed to start browser login session (HTTP ${startResponse.status})`,
+      );
+    }
+
+    const startData = deviceStartResponseSchema.parse(
+      unwrapApiEnvelope(await startResponse.json()),
+    );
+    options.onPrompt?.({
+      userCode: startData.userCode,
+      verificationUri: startData.verificationUri,
+      verificationUriComplete: startData.verificationUriComplete,
+      expiresIn: startData.expiresIn,
+    });
+
+    if (!options.noBrowser) {
+      const opener = options.openBrowser ?? defaultOpenBrowser;
+      opener(startData.verificationUriComplete);
+    }
+
+    const sleep = options.sleepImpl ?? defaultSleep;
+    const deadlineMs = Date.now() + startData.expiresIn * 1000;
+    let pollIntervalMs = Math.max(250, startData.interval * 1000);
+
+    while (Date.now() < deadlineMs) {
+      await sleep(pollIntervalMs);
+      const pollResponse = await fetchFn(`${apiUrl}/v2/partners/auth/device/poll`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ deviceCode: startData.deviceCode }),
+      });
+      if (!pollResponse.ok) {
+        if (pollResponse.status >= 500 || pollResponse.status === 429) {
+          continue;
+        }
+        throw new CliError(
+          EXIT_CODES.AUTH_ERROR,
+          `Browser login poll failed (HTTP ${pollResponse.status})`,
+        );
+      }
+
+      const pollData = devicePollResponseSchema.parse(unwrapApiEnvelope(await pollResponse.json()));
+      if (pollData.status === "authorization_pending") {
+        if (pollData.interval) {
+          pollIntervalMs = Math.max(250, pollData.interval * 1000);
+        }
+        continue;
+      }
+      if (pollData.status === "access_denied") {
+        throw new CliError(EXIT_CODES.AUTH_ERROR, "Browser login was denied.");
+      }
+      if (pollData.status === "expired") {
+        throw new CliError(
+          EXIT_CODES.AUTH_ERROR,
+          'Browser login code expired. Run "agenticos login" again.',
+        );
+      }
+
+      const saved = writeCredentials(
+        {
+          apiUrl,
+          apiKey: pollData.apiKey,
+          email: pollData.email,
+          partnerId: pollData.partnerId,
+        },
+        options,
+      );
+
+      return {
+        status: "authenticated",
+        method: "browser_oauth",
+        apiUrl,
+        credentialsPath: saved.path,
+        maskedCredential: maskSecret(pollData.apiKey),
+        email: pollData.email,
+        partnerId: pollData.partnerId,
+      };
+    }
+
     throw new CliError(
-      EXIT_CODES.USAGE_ERROR,
-      "Provide --api-key <aosk_...> or --email <address> [--otp <code>]",
+      EXIT_CODES.AUTH_ERROR,
+      'Timed out waiting for browser authorization. Run "agenticos login" again.',
     );
   }
   const emailCheck = z.string().email().safeParse(rawEmail);

@@ -621,4 +621,150 @@ describe("partner-cli commands & end-to-end workflows", () => {
       "https://api.example.test/v2/partners/specialists/spec_kb_1/submit",
     ]);
   });
+
+  it("supports browser device-code OAuth as default login flow with access_denied and expired handling", async () => {
+    const configDir = makeTempDir("aos-oauth-creds-");
+    const oauthApiKey = ["aosk", "live", "oauthkey998877"].join("_");
+
+    // 1. Default interactive flow: pending -> pending -> approved
+    let pollCount = 0;
+    const prompts: string[] = [];
+    const openedUrls: string[] = [];
+    const oauthFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v2/partners/auth/device/start")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              deviceCode: "dev_code_abcdefghijklmnopqrstuvwxyz",
+              userCode: "SAKE-2026",
+              verificationUri: "https://developers.agenticos.hk/cli-auth",
+              verificationUriComplete: "https://developers.agenticos.hk/cli-auth?code=SAKE-2026",
+              expiresIn: 600,
+              interval: 3,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v2/partners/auth/device/poll")) {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Response(
+            JSON.stringify({ ok: true, data: { status: "authorization_pending", interval: 3 } }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              status: "approved",
+              apiKey: oauthApiKey,
+              keyPrefix: "aosk_live_",
+              partnerId: "partner_sakeman",
+              email: "hello@sakeman.hk",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const res = await loginCommand({
+      apiUrl: "https://api.example.test",
+      configDir,
+      label: "CLI (test)",
+      onPrompt: (info) => prompts.push(`${info.userCode}:${info.verificationUriComplete}`),
+      openBrowser: (u) => openedUrls.push(u),
+      sleepImpl: async () => undefined,
+      fetchImpl: oauthFetch,
+    });
+    expect(res).toMatchObject({
+      status: "authenticated",
+      method: "browser_oauth",
+      email: "hello@sakeman.hk",
+      partnerId: "partner_sakeman",
+    });
+    expect(prompts).toEqual([
+      "SAKE-2026:https://developers.agenticos.hk/cli-auth?code=SAKE-2026",
+    ]);
+    expect(openedUrls).toEqual(["https://developers.agenticos.hk/cli-auth?code=SAKE-2026"]);
+    const saved = readCredentials({ configDir });
+    expect(saved?.apiKey).toBe(oauthApiKey);
+    expect(statSync(resolveCredentialsPath({ configDir })).mode & 0o777).toBe(0o600);
+
+    // 2. Denied flow throws AUTH_ERROR
+    const denyFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/start")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              deviceCode: "dev_code_deny_1234567890123456",
+              userCode: "DENY-1111",
+              verificationUri: "https://developers.agenticos.hk/cli-auth",
+              verificationUriComplete: "https://developers.agenticos.hk/cli-auth?code=DENY-1111",
+              expiresIn: 600,
+              interval: 3,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: { status: "access_denied" } }), {
+        status: 200,
+      });
+    };
+    await expect(
+      loginCommand({
+        apiUrl: "https://api.example.test",
+        configDir,
+        noBrowser: true,
+        sleepImpl: async () => undefined,
+        fetchImpl: denyFetch,
+      }),
+    ).rejects.toMatchObject({ exitCode: EXIT_CODES.AUTH_ERROR });
+
+    // 3. runCli default login without flags prints confirmation code & URL cleanly to stderr with --json
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const expiredFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/start")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              deviceCode: "dev_code_cli_12345678901234567",
+              userCode: "EXP9-8888",
+              verificationUri: "https://developers.agenticos.hk/cli-auth",
+              verificationUriComplete: "https://developers.agenticos.hk/cli-auth?code=EXP9-8888",
+              expiresIn: 1,
+              interval: 1,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: { status: "expired" } }), {
+        status: 200,
+      });
+    };
+    const exitCode = await runCli(["login", "--no-browser", "--api-url", "https://api.example.test", "--json"], {
+      io: {
+        stdout: (c) => stdout.push(c),
+        stderr: (c) => stderr.push(c),
+      },
+      configDir,
+      env: {},
+      fetchImpl: expiredFetch,
+    });
+    expect(exitCode).toBe(EXIT_CODES.AUTH_ERROR);
+    expect(stderr.join("")).toContain("EXP9-8888");
+    expect(stderr.join("")).toContain("https://developers.agenticos.hk/cli-auth?code=EXP9-8888");
+  });
 });

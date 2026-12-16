@@ -48,6 +48,7 @@ export {
 } from "./specialist-runtime.js";
 export {
   loginCommand,
+  type BrowserDevicePromptInfo,
   type LoginCommandOptions,
   type LoginCommandResult,
 } from "./commands/login.js";
