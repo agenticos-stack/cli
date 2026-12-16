@@ -531,4 +531,94 @@ describe("partner-cli commands & end-to-end workflows", () => {
     symlinkSync(targetFile, linkFile);
     expect(isDirectCliEntry(pathToFileURL(targetFile).href, linkFile)).toBe(true);
   });
+
+  it("validates knowledge[] + http_get tool parameters and runs create -> eval -> submit flow on publish", async () => {
+    const workspace = makeTempDir("aos-kb-tools-");
+    const configDir = makeTempDir("aos-kb-creds-");
+    const specialistDir = join(workspace, "merchant-bot");
+
+    initCommand({ slug: "merchant-bot", targetDir: specialistDir });
+    mkdirSync(join(specialistDir, "knowledge"), { recursive: true });
+    writeFileSync(
+      join(specialistDir, "knowledge/store-guide.md"),
+      "# Store Guide\n- Free delivery over HK$800 across Hong Kong.\n",
+      "utf8",
+    );
+
+    const manifestPath = join(specialistDir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    manifest.knowledge = ["knowledge/store-guide.md"];
+    manifest.tools = [
+      {
+        name: "search_catalog",
+        description: "Search merchant products by query and max HKD price.",
+        transport: "http_get",
+        method: "GET",
+        endpoint: "https://merchant.example.hk/api/catalog",
+        parameters: {
+          type: "object",
+          properties: {
+            q: { type: "string" },
+            max_price: { type: "number" },
+          },
+          additionalProperties: false,
+        },
+      },
+    ];
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+    const validation = validateCommand({ dir: specialistDir });
+    expect(validation.valid).toBe(true);
+    expect(validation.filesChecked).toContain("knowledge/store-guide.md");
+
+    const apiKey = ["aosk", "live", "kbpublish123"].join("_");
+    await loginCommand({ apiKey, apiUrl: "https://api.example.test", configDir });
+
+    const seenUrls: string[] = [];
+    let uploadedFiles: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seenUrls.push(url);
+      if (url.endsWith("/v2/partners/specialists")) {
+        const body = JSON.parse(String(init?.body)) as {
+          bundle: { files: Array<{ path: string }> };
+        };
+        uploadedFiles = body.bundle.files.map((f) => f.path);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { specialist: { id: "spec_kb_1", slug: "merchant-bot", evalPassed: false } },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_kb_1/eval")) {
+        return new Response(
+          JSON.stringify({ ok: true, data: { eval: { passed: true } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_kb_1/submit")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { specialist: { id: "spec_kb_1", status: "pending_review" } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const result = await publishCommand({ dir: specialistDir, configDir, fetchImpl: mockFetch });
+    expect(uploadedFiles).toContain("knowledge/store-guide.md");
+    expect(result.specialistId).toBe("spec_kb_1");
+    expect(result.submissionId).toBe("spec_kb_1");
+    expect(result.status).toBe("pending_review");
+    expect(seenUrls).toEqual([
+      "https://api.example.test/v2/partners/specialists",
+      "https://api.example.test/v2/partners/specialists/spec_kb_1/eval",
+      "https://api.example.test/v2/partners/specialists/spec_kb_1/submit",
+    ]);
+  });
 });

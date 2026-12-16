@@ -15,6 +15,7 @@ export type LoadedSpecialistBundle = {
   manifest: SpecialistManifest;
   promptContent: string;
   skills: LoadedSkillFile[];
+  knowledge: LoadedSkillFile[];
   evalsContent: string;
 };
 
@@ -40,6 +41,14 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
       content,
     };
   });
+  const knowledge = (loaded.manifest.knowledge ?? []).map((kbPath) => {
+    const content = readContainedRegularFile(loaded.rootDir, kbPath, "knowledge");
+    return {
+      path: kbPath,
+      title: extractMarkdownTitle(content, kbPath),
+      content,
+    };
+  });
   const evalsContent = readContainedRegularFile(
     loaded.rootDir,
     loaded.manifest.evalsFile,
@@ -53,6 +62,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     manifest: loaded.manifest,
     promptContent,
     skills,
+    knowledge,
     evalsContent,
   };
 }
@@ -92,6 +102,7 @@ export function generateLocalSpecialistReply(
 
   const activeSkills = selectedSkills.length > 0 ? selectedSkills : bundle.skills;
   const checklist = activeSkills.flatMap((skill) => extractChecklistLines(skill.content, 3));
+  const knowledgeFacts = bundle.knowledge.flatMap((kb) => extractChecklistLines(kb.content, 2));
   const promptRules = extractChecklistLines(bundle.promptContent, 3);
   const steps = checklist.length > 0 ? checklist : promptRules;
 
@@ -106,6 +117,9 @@ export function generateLocalSpecialistReply(
     ...(steps.length > 0
       ? steps.map((item, idx) => `${idx + 1}. ${item}`)
       : [`1. Verify scope and constraints for ${bundle.manifest.category} request.`]),
+    ...(knowledgeFacts.length > 0
+      ? ["", "## Reference Knowledge", ...knowledgeFacts.map((fact) => `- ${fact}`)]
+      : []),
     "",
     `## Next Steps`,
     `- Review the checklist items above and confirm any domain inputs needed for final delivery.`,

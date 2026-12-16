@@ -60,12 +60,33 @@ const createSpecialistResponseSchema = z.object({
   id: z.string().min(1).optional(),
   specialistId: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+  data: z
+    .object({
+      specialist: z
+        .object({
+          id: z.string().min(1).optional(),
+          slug: z.string().min(1).optional(),
+          evalPassed: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 const submitSpecialistResponseSchema = z.object({
   status: z.string().min(1).optional(),
   submissionId: z.string().min(1).optional(),
   id: z.string().min(1).optional(),
+  data: z
+    .object({
+      specialist: z
+        .object({
+          id: z.string().min(1).optional(),
+          status: z.string().min(1).optional(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 /** Recursively sort object keys so JSON serialization is byte-for-byte deterministic. */
@@ -111,6 +132,7 @@ export function buildSpecialistBundle(
   const rawEntries: Array<{ path: string; content: string }> = [
     { path: loaded.manifest.promptFile, content: loaded.promptContent },
     ...loaded.skills.map((skill) => ({ path: skill.path, content: skill.content })),
+    ...loaded.knowledge.map((kb) => ({ path: kb.path, content: kb.content })),
     { path: loaded.manifest.evalsFile, content: loaded.evalsContent },
   ];
 
@@ -250,7 +272,50 @@ export async function publishCommand(
   }
 
   const created = createSpecialistResponseSchema.parse(await createResponse.json());
-  const specialistId = created.specialistId ?? created.id ?? created.slug ?? bundle.manifest.slug;
+  const specialistId =
+    created.specialistId ??
+    created.id ??
+    created.data?.specialist?.id ??
+    created.slug ??
+    created.data?.specialist?.slug ??
+    bundle.manifest.slug;
+
+  const evalRequired = created.data?.specialist?.evalPassed === false;
+  if (evalRequired) {
+    const remoteEvalResponse = await fetchFn(
+      `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/eval`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    if (!remoteEvalResponse.ok && remoteEvalResponse.status !== 404) {
+      const exitCode =
+        remoteEvalResponse.status === 401 || remoteEvalResponse.status === 403
+          ? EXIT_CODES.AUTH_ERROR
+          : EXIT_CODES.EVAL_FAILED;
+      throw new CliError(
+        exitCode,
+        `Server-side specialist evaluation failed (HTTP ${remoteEvalResponse.status})`,
+      );
+    }
+    if (remoteEvalResponse.ok) {
+      const evalBody = (await remoteEvalResponse.json().catch(() => null)) as {
+        data?: { eval?: { passed?: boolean } };
+      } | null;
+      if (evalBody?.data?.eval?.passed === false) {
+        throw new CliError(
+          EXIT_CODES.EVAL_FAILED,
+          "Server-side specialist evaluation did not pass.",
+        );
+      }
+    }
+  }
 
   const submitResponse = await fetchFn(
     `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/submit`,
@@ -273,6 +338,8 @@ export async function publishCommand(
   }
 
   const submitted = submitSpecialistResponseSchema.parse(await submitResponse.json());
+  const submissionId = submitted.submissionId ?? submitted.id ?? submitted.data?.specialist?.id;
+  const finalStatus = submitted.status ?? submitted.data?.specialist?.status ?? "submitted";
   return {
     dryRun: false,
     slug: bundle.manifest.slug,
@@ -281,10 +348,8 @@ export async function publishCommand(
     fileCount: bundle.files.length,
     totalBytes,
     specialistId,
-    ...((submitted.submissionId ?? submitted.id)
-      ? { submissionId: submitted.submissionId ?? submitted.id }
-      : {}),
-    status: submitted.status ?? "submitted",
+    ...(submissionId ? { submissionId } : {}),
+    status: finalStatus,
     evalSummary: bundle.evalSummary,
   };
 }

@@ -70,6 +70,14 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     }
   }
 
+  for (const kbPath of loaded.manifest.knowledge ?? []) {
+    const kbContent = tryReadContainedFile(loaded.rootDir, kbPath, "knowledge", errors);
+    if (kbContent !== null) {
+      filesChecked.push(kbPath);
+      filesToScan.push({ file: kbPath, content: kbContent });
+    }
+  }
+
   const evalsContent = tryReadContainedFile(
     loaded.rootDir,
     loaded.manifest.evalsFile,

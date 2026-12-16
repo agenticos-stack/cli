@@ -35,7 +35,9 @@ export const specialistToolSchema = z.union([
     name: z.string().trim().min(1).max(64),
     description: z.string().trim().min(1).max(300),
     endpoint: z.string().url().optional(),
+    transport: z.enum(["http_get", "mcp"]).optional(),
     method: z.enum(["GET", "POST", "PUT", "DELETE"]).optional(),
+    parameters: z.record(z.string(), z.unknown()).optional(),
     requiresConfirmation: z.boolean().optional(),
   }),
 ]);
@@ -99,6 +101,7 @@ export const specialistManifestSchema = z.strictObject({
   summary: z.string().trim().min(1).max(500),
   promptFile: safeRelativePathSchema,
   skills: z.array(safeRelativePathSchema),
+  knowledge: z.array(safeRelativePathSchema).optional(),
   tools: z.array(specialistToolSchema),
   memory: specialistMemorySchema,
   pricing: specialistPricingSchema,
