@@ -34,6 +34,7 @@ export type SpecialistBundlePayload = {
 export type PublishCommandOptions = ConfigLocationOptions & {
   dir?: string | undefined;
   dryRun?: boolean | undefined;
+  draft?: boolean | undefined;
   apiUrl?: string | undefined;
   apiKey?: string | undefined;
   threshold?: number | undefined;
@@ -44,6 +45,7 @@ export type PublishCommandOptions = ConfigLocationOptions & {
 /** Result emitted by `publishCommand`. */
 export type PublishCommandResult = {
   dryRun: boolean;
+  draft?: boolean | undefined;
   slug: string;
   roleId: string;
   bundleSha256: string;
@@ -52,6 +54,7 @@ export type PublishCommandResult = {
   specialistId?: string | undefined;
   submissionId?: string | undefined;
   status: string;
+  previewUrl?: string | undefined;
   evalSummary: SpecialistBundlePayload["evalSummary"];
   payloadPreview?: SpecialistBundlePayload | undefined;
 };
@@ -279,6 +282,23 @@ export async function publishCommand(
     created.slug ??
     created.data?.specialist?.slug ??
     bundle.manifest.slug;
+  const previewUrl = `https://chat.agenticos.hk/?agent=${encodeURIComponent(bundle.manifest.roleId)}`;
+
+  if (options.draft) {
+    return {
+      dryRun: false,
+      draft: true,
+      slug: bundle.manifest.slug,
+      roleId: bundle.manifest.roleId,
+      bundleSha256,
+      fileCount: bundle.files.length,
+      totalBytes,
+      specialistId,
+      status: "draft",
+      previewUrl,
+      evalSummary: bundle.evalSummary,
+    };
+  }
 
   const evalRequired = created.data?.specialist?.evalPassed === false;
   if (evalRequired) {
@@ -350,6 +370,7 @@ export async function publishCommand(
     specialistId,
     ...(submissionId ? { submissionId } : {}),
     status: finalStatus,
+    previewUrl,
     evalSummary: bundle.evalSummary,
   };
 }

@@ -7,6 +7,7 @@ import { evalCommand } from "./commands/eval.js";
 import { startDevServer } from "./commands/dev.js";
 import { publishCommand } from "./commands/publish.js";
 import { earningsCommand } from "./commands/earnings.js";
+import { testCommand } from "./commands/test.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -34,13 +35,17 @@ const VALUE_FLAGS = new Set([
   "email",
   "endpoint",
   "host",
+  "mcp-url",
   "name",
   "otp",
   "port",
+  "slug",
+  "thread",
   "threshold",
 ]);
 
 const BOOLEAN_FLAGS = new Set([
+  "draft",
   "dry-run",
   "force",
   "help",
@@ -153,7 +158,8 @@ export function cliHelpText(): string {
     "  validate               Validate manifest, files, and opacity/secret security rules",
     "  eval                   Execute specialist eval suite and enforce pass threshold",
     "  dev                    Start local HTTP (/health, /chat) and Streamable HTTP MCP (/mcp) server",
-    "  publish                Validate, eval, bundle with SHA-256, and publish (--dry-run supported)",
+    "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run)",
+    "  test <prompt>          Run a live pre-publish test turn via MCP against your draft or live agent",
     "  earnings               Query GET /v2/partners/payouts and display 80/20 payout summary",
     "",
     "Global Options:",
@@ -397,6 +403,7 @@ export async function runCli(
         const result = await publishCommand({
           dir: stringFlag(parsed.flags, "dir"),
           dryRun: boolFlag(parsed.flags, "dry-run"),
+          draft: boolFlag(parsed.flags, "draft"),
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           threshold: parseNumberFlag(parsed.flags, "threshold"),
@@ -410,10 +417,51 @@ export async function runCli(
           io.stdout(
             `Dry-run bundle verified for "${result.slug}" (${result.fileCount} files, ${result.totalBytes} bytes)\nSHA-256: ${result.bundleSha256}\n`,
           );
+        } else if (result.draft) {
+          io.stdout(
+            `Saved draft "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n`,
+          );
         } else {
           io.stdout(
-            `Published "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nSHA-256: ${result.bundleSha256}\n`,
+            `Published "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n`,
           );
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "test": {
+        const prompt = parsed.positionals.join(" ").trim();
+        if (!prompt) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            'Usage: agenticos test "<prompt>" [--dir <path>] [--slug <roleId>]',
+          );
+        }
+        const result = await testCommand({
+          prompt,
+          dir: stringFlag(parsed.flags, "dir"),
+          slug: stringFlag(parsed.flags, "slug"),
+          thread: stringFlag(parsed.flags, "thread"),
+          mcpUrl: stringFlag(parsed.flags, "mcp-url"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          const metaParts: string[] = [
+            `Specialist: ${result.roleId}`,
+            `Status: ${result.status}`,
+            ...(result.threadId ? [`Thread: ${result.threadId}`] : []),
+            ...(result.weightedTokens !== undefined
+              ? [`Tokens: ${result.weightedTokens.toLocaleString()}`]
+              : []),
+            `Preview URL: ${result.previewUrl}`,
+          ];
+          io.stdout(`${result.text}\n\n---\n${metaParts.join(" | ")}\n`);
         }
         return EXIT_CODES.OK;
       }

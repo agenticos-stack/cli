@@ -19,6 +19,7 @@ import { evalCommand } from "./commands/eval.js";
 import { initCommand } from "./commands/init.js";
 import { loginCommand } from "./commands/login.js";
 import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
+import { testCommand } from "./commands/test.js";
 import { validateCommand } from "./commands/validate.js";
 import { MANIFEST_FILENAME } from "./manifest.js";
 
@@ -766,5 +767,171 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(exitCode).toBe(EXIT_CODES.AUTH_ERROR);
     expect(stderr.join("")).toContain("EXP9-8888");
     expect(stderr.join("")).toContain("https://developers.agenticos.hk/cli-auth?code=EXP9-8888");
+  });
+
+  it("supports publish --draft and live cloud test command over JSON and SSE MCP responses", async () => {
+    const workspace = makeTempDir();
+    const configDir = makeTempDir("aos-draft-cfg-");
+    const dir = join(workspace, "sake-preview-bot");
+    initCommand({ slug: "sake-preview-bot", targetDir: dir });
+
+    const seenUrls: string[] = [];
+    let pollCalls = 0;
+
+    const draftFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seenUrls.push(url);
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(
+          JSON.stringify({ ok: true, id: "spec_draft_preview", slug: "sake-preview-bot" }),
+          { status: 201 },
+        );
+      }
+      if (url === "https://mcp.agenticos.hk/specialists") {
+        const params = parsedBody.params as { name?: string; arguments?: Record<string, unknown> };
+        if (params?.name === "call_specialist" && params.arguments?.thread_id === "sse_thread") {
+          return new Response(
+            [
+              ": keepalive",
+              "",
+              `data: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                result: {
+                  structuredContent: {
+                    ok: true,
+                    status: "done",
+                    role_id: "sake-preview-bot",
+                    thread_id: "sse_thread",
+                    text: "SSE Junmai Daiginjo pairing ready.",
+                    weighted_tokens: 420,
+                  },
+                },
+              })}`,
+              "",
+            ].join("\n"),
+            { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } },
+          );
+        }
+        if (params?.name === "call_specialist") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      ok: true,
+                      status: "running",
+                      run_id: "run_poll_1",
+                      thread_id: "default",
+                      role_id: "sake-preview-bot",
+                      poll_after_ms: 500,
+                    }),
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (params?.name === "get_run_status") {
+          pollCalls += 1;
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              result: {
+                structuredContent: {
+                  ok: true,
+                  status: "done",
+                  run_id: "run_poll_1",
+                  thread_id: "default",
+                  role_id: "sake-preview-bot",
+                  result_summary: "Found Dassai 23 HK$540 in stock.",
+                  weighted_tokens: 510,
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    };
+
+    const apiKey = ["aosk", "live", "testdraftkey1234"].join("_");
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io = {
+      stdout: (chunk: string) => stdout.push(chunk),
+      stderr: (chunk: string) => stderr.push(chunk),
+    };
+
+    // 1. publish --draft uploads bundle without hitting /eval or /submit and prints previewUrl
+    const draftCode = await runCli(
+      [
+        "publish",
+        "--dir",
+        dir,
+        "--draft",
+        "--api-key",
+        apiKey,
+        "--api-url",
+        "https://api.example.test",
+      ],
+      { io, configDir, env: {}, fetchImpl: draftFetch },
+    );
+    expect(draftCode).toBe(EXIT_CODES.OK);
+    expect(seenUrls).toEqual(["https://api.example.test/v2/partners/specialists"]);
+    expect(stdout.join("")).toContain('Saved draft "sake-preview-bot"');
+    expect(stdout.join("")).toContain("https://chat.agenticos.hk/?agent=sake-preview-bot");
+
+    // Also test direct publishCommand with draft: true
+    const draftRes = await publishCommand({
+      dir,
+      draft: true,
+      apiKey,
+      apiUrl: "https://api.example.test",
+      fetchImpl: draftFetch,
+    });
+    expect(draftRes.draft).toBe(true);
+    expect(draftRes.status).toBe("draft");
+    expect(draftRes.previewUrl).toBe("https://chat.agenticos.hk/?agent=sake-preview-bot");
+
+    // 2. test command polls running MCP run via get_run_status
+    const polled = await testCommand({
+      prompt: "Find fruity sake under HK$600",
+      dir,
+      apiKey,
+      sleepImpl: async () => undefined,
+      fetchImpl: draftFetch,
+    });
+    expect(pollCalls).toBe(1);
+    expect(polled.text).toBe("Found Dassai 23 HK$540 in stock.");
+    expect(polled.weightedTokens).toBe(510);
+    expect(polled.previewUrl).toBe("https://chat.agenticos.hk/?agent=sake-preview-bot");
+
+    // 3. runCli test handles SSE responses cleanly
+    stdout.length = 0;
+    const sseCode = await runCli(
+      ["test", "--dir", dir, "--thread", "sse_thread", "--api-key", apiKey, "Recommend", "pairing"],
+      { io, configDir, env: {}, fetchImpl: draftFetch },
+    );
+    expect(sseCode).toBe(EXIT_CODES.OK);
+    expect(stdout.join("")).toContain("SSE Junmai Daiginjo pairing ready.");
+    expect(stdout.join("")).toContain("Tokens: 420");
+
+    // 4. missing prompt -> USAGE_ERROR (2), missing auth -> AUTH_ERROR (5)
+    expect(
+      await runCli(["test", "--dir", dir], { io, configDir, env: {}, fetchImpl: draftFetch }),
+    ).toBe(EXIT_CODES.USAGE_ERROR);
+    expect(
+      await runCli(["test", "--dir", dir, "Hello"], { io, configDir, env: {}, fetchImpl: draftFetch }),
+    ).toBe(EXIT_CODES.AUTH_ERROR);
   });
 });

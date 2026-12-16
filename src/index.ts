@@ -87,6 +87,12 @@ export {
   type SpecialistBundlePayload,
 } from "./commands/publish.js";
 export {
+  DEFAULT_MCP_URL,
+  testCommand,
+  type TestCommandOptions,
+  type TestCommandResult,
+} from "./commands/test.js";
+export {
   earningsCommand,
   formatEarningsSummary,
   partnerPayoutsResponseSchema,
