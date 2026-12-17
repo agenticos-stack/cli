@@ -596,10 +596,10 @@ describe("partner-cli commands & end-to-end workflows", () => {
         );
       }
       if (url.endsWith("/v2/partners/specialists/spec_kb_1/eval")) {
-        return new Response(
-          JSON.stringify({ ok: true, data: { eval: { passed: true } } }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return new Response(JSON.stringify({ ok: true, data: { eval: { passed: true } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.endsWith("/v2/partners/specialists/spec_kb_1/submit")) {
         return new Response(
@@ -691,9 +691,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       email: "hello@sakeman.hk",
       partnerId: "partner_sakeman",
     });
-    expect(prompts).toEqual([
-      "SAKE-2026:https://developers.agenticos.hk/cli-auth?code=SAKE-2026",
-    ]);
+    expect(prompts).toEqual(["SAKE-2026:https://developers.agenticos.hk/cli-auth?code=SAKE-2026"]);
     expect(openedUrls).toEqual(["https://developers.agenticos.hk/cli-auth?code=SAKE-2026"]);
     const saved = readCredentials({ configDir });
     expect(saved?.apiKey).toBe(oauthApiKey);
@@ -757,15 +755,18 @@ describe("partner-cli commands & end-to-end workflows", () => {
         status: 200,
       });
     };
-    const exitCode = await runCli(["login", "--no-browser", "--api-url", "https://api.example.test", "--json"], {
-      io: {
-        stdout: (c) => stdout.push(c),
-        stderr: (c) => stderr.push(c),
+    const exitCode = await runCli(
+      ["login", "--no-browser", "--api-url", "https://api.example.test", "--json"],
+      {
+        io: {
+          stdout: (c) => stdout.push(c),
+          stderr: (c) => stderr.push(c),
+        },
+        configDir,
+        env: {},
+        fetchImpl: expiredFetch,
       },
-      configDir,
-      env: {},
-      fetchImpl: expiredFetch,
-    });
+    );
     expect(exitCode).toBe(EXIT_CODES.AUTH_ERROR);
     expect(stderr.join("")).toContain("EXP9-8888");
     expect(stderr.join("")).toContain("https://developers.agenticos.hk/cli-auth?code=EXP9-8888");
@@ -783,7 +784,9 @@ describe("partner-cli commands & end-to-end workflows", () => {
     const draftFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       seenUrls.push(url);
-      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const parsedBody = init?.body
+        ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+        : {};
 
       if (url.endsWith("/v2/partners/specialists")) {
         return new Response(
@@ -933,7 +936,12 @@ describe("partner-cli commands & end-to-end workflows", () => {
       await runCli(["test", "--dir", dir], { io, configDir, env: {}, fetchImpl: draftFetch }),
     ).toBe(EXIT_CODES.USAGE_ERROR);
     expect(
-      await runCli(["test", "--dir", dir, "Hello"], { io, configDir, env: {}, fetchImpl: draftFetch }),
+      await runCli(["test", "--dir", dir, "Hello"], {
+        io,
+        configDir,
+        env: {},
+        fetchImpl: draftFetch,
+      }),
     ).toBe(EXIT_CODES.AUTH_ERROR);
   });
 
@@ -948,7 +956,11 @@ describe("partner-cli commands & end-to-end workflows", () => {
 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/v2/partners/specialists/saketreasure-kikisakeshi/bundle")) {
+      if (
+        url.endsWith(
+          "/v2/partners/specialists/saketreasure-kikisakeshi/bundle?includeCapabilities=1",
+        )
+      ) {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -1034,8 +1046,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
                   {
                     action: "upsert",
                     filename: "store-policy.md",
-                    content:
-                      "# Store Policy\n- Chilled HK delivery.\n- Paulownia wood box: HK$60.",
+                    content: "# Store Policy\n- Chilled HK delivery.\n- Paulownia wood box: HK$60.",
                     summary: "Added HK$60 gift box",
                   },
                 ],
@@ -1132,7 +1143,9 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(readFileSync(join(pullDir, "skills/gifting-budget-playbook.md"), "utf8")).toContain(
       "subtract HK$60 gift box",
     );
-    expect(readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8")).toContain("max_price={max_price}");
+    expect(readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8")).toContain(
+      "max_price={max_price}",
+    );
 
     // 3. eval & publish --draft forwards draft: true
     const pubRes = await publishCommand({
@@ -1173,9 +1186,258 @@ describe("partner-cli commands & end-to-end workflows", () => {
         "--api-url",
         "https://api.example.test",
       ],
-      { io: { stdout: (c) => stdout.push(c), stderr: (c) => stderr.push(c) }, configDir, env: {}, fetchImpl: mockFetch },
+      {
+        io: { stdout: (c) => stdout.push(c), stderr: (c) => stderr.push(c) },
+        configDir,
+        env: {},
+        fetchImpl: mockFetch,
+      },
     );
     expect(code).toBe(EXIT_CODES.OK);
-    expect(JSON.parse(stdout.join(""))).toMatchObject({ ok: true, command: "train", applied: false });
+    expect(JSON.parse(stdout.join(""))).toMatchObject({
+      ok: true,
+      command: "train",
+      applied: false,
+    });
+  });
+
+  it("parses and validates optional preferredModel, modelMode, and delegateModels in specialist manifests", () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "web-design-bot");
+    initCommand({
+      slug: "web-design-bot",
+      targetDir: specialistDir,
+      name: "Web Design Bot",
+      category: "design",
+    });
+
+    const manifestPath = join(specialistDir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    manifest.preferredModel = "juice/juice-1";
+    manifest.modelMode = "default";
+    manifest.delegateModels = ["juice/juice-1"];
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+
+    const validation = validateCommand({ dir: specialistDir });
+    expect(validation.valid).toBe(true);
+    expect(validation.errors).toEqual([]);
+
+    const built = buildSpecialistBundle(specialistDir, {
+      passed: true,
+      passRate: 1,
+      threshold: 0.9,
+      total: 1,
+      passedCount: 1,
+      failedCount: 0,
+      results: [],
+    });
+    expect(built.bundle.manifest.preferredModel).toBe("juice/juice-1");
+    expect(built.bundle.manifest.modelMode).toBe("default");
+    expect(built.bundle.manifest.delegateModels).toEqual(["juice/juice-1"]);
+  });
+
+  it("supports capabilities.actionCards and full capabilities roundtrip across init, validate, pull, and publish", async () => {
+    const workspace = makeTempDir("aos-caps-");
+    const configDir = makeTempDir("aos-caps-cfg-");
+    const initDir = join(workspace, "action-cards-bot");
+
+    // 1. init scaffolds interactiveCanvas + actionCards enabled by default
+    const initRes = initCommand({
+      slug: "action-cards-bot",
+      targetDir: initDir,
+      name: "Action Cards Bot",
+    });
+    expect(initRes.manifest.capabilities).toEqual({
+      interactiveCanvas: true,
+      actionCards: true,
+    });
+    const initValidation = validateCommand({ dir: initDir });
+    expect(initValidation.valid).toBe(true);
+    expect(initValidation.manifest?.capabilities).toEqual({
+      interactiveCanvas: true,
+      actionCards: true,
+    });
+
+    // 2. validate accepts full capabilities object and rejects unknown keys
+    const manifestPath = join(initDir, MANIFEST_FILENAME);
+    const customManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    customManifest.capabilities = {
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(customManifest, null, 2)}\n`, "utf8");
+
+    const customValidation = validateCommand({ dir: initDir });
+    expect(customValidation.valid).toBe(true);
+    expect(customValidation.manifest?.capabilities).toEqual({
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    });
+
+    const badDir = join(workspace, "bad-caps-bot");
+    initCommand({ slug: "bad-caps-bot", targetDir: badDir });
+    const badManifestPath = join(badDir, MANIFEST_FILENAME);
+    const badManifest = JSON.parse(readFileSync(badManifestPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    badManifest.capabilities = { actionCards: true, unknownFlag: true };
+    writeFileSync(badManifestPath, `${JSON.stringify(badManifest, null, 2)}\n`, "utf8");
+    expect(() => validateCommand({ dir: badDir })).toThrow(/Invalid specialist manifest/);
+
+    // 3. publish (--dry-run and live) preserves manifest.capabilities
+    const dryRun = await publishCommand({ dir: initDir, dryRun: true });
+    expect(dryRun.payloadPreview?.manifest.capabilities).toEqual({
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    });
+
+    const apiKey = ["aosk", "live", "capsroundtrip123"].join("_");
+    const seenUrls: string[] = [];
+    let publishedBody: Record<string, unknown> | null = null;
+    const pullDir = join(workspace, "pulled-action-cards-bot");
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seenUrls.push(url);
+      if (url.endsWith("/v2/partners/specialists")) {
+        publishedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({ ok: true, id: "spec_caps_1", slug: "action-cards-bot" }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_caps_1/submit")) {
+        return new Response(
+          JSON.stringify({ ok: true, submissionId: "sub_caps_1", status: "pending_review" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/action-cards-bot/bundle?includeCapabilities=1")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialistId: "spec_caps_1",
+              slug: "action-cards-bot",
+              roleId: "action-cards-bot",
+              name: "Action Cards Bot",
+              status: "pending_review",
+              hasUnpublishedDraft: false,
+              manifest: {
+                slug: "action-cards-bot",
+                roleId: "action-cards-bot",
+                name: "Action Cards Bot",
+                version: "0.1.0",
+                category: "operations",
+                summary: "Action cards capability test bot.",
+                promptFile: "prompt.md",
+                skills: ["skills/checklist.md"],
+                knowledge: [],
+                tools: ["ask"],
+                memory: { thread: true, longTerm: false, bundle: true },
+                capabilities: {
+                  memory: false,
+                  webBrowsing: true,
+                  interactiveCanvas: false,
+                  actionCards: false,
+                  fileReading: true,
+                },
+                pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+                evalsFile: "evals.json",
+              },
+              files: [
+                { path: "prompt.md", content: "# Action Cards Bot\nSummary and Next Steps.\n" },
+                { path: "skills/checklist.md", content: "# Checklist\n- Verify inputs.\n" },
+                {
+                  path: "evals.json",
+                  content: JSON.stringify({
+                    cases: [
+                      {
+                        id: "baseline",
+                        input: "Introduce yourself",
+                        assert: { contains: ["Action Cards Bot"] },
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const pubRes = await publishCommand({
+      dir: initDir,
+      apiKey,
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: mockFetch,
+    });
+    expect(pubRes.status).toBe("pending_review");
+    expect(
+      (publishedBody as { manifest?: { capabilities?: unknown } } | null)?.manifest?.capabilities,
+    ).toEqual({
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    });
+    expect(
+      (publishedBody as { bundle?: { manifest?: { capabilities?: unknown } } } | null)?.bundle
+        ?.manifest?.capabilities,
+    ).toEqual({
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    });
+
+    // 4. pull requests ?includeCapabilities=1 and persists capabilities to disk
+    const pulled = await pullCommand({
+      slug: "action-cards-bot",
+      dir: pullDir,
+      apiKey,
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: mockFetch,
+    });
+    expect(seenUrls).toContain(
+      "https://api.example.test/v2/partners/specialists/action-cards-bot/bundle?includeCapabilities=1",
+    );
+    expect(pulled.manifest.capabilities).toEqual({
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    });
+    const diskManifest = JSON.parse(
+      readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8"),
+    ) as Record<string, unknown>;
+    expect(diskManifest.capabilities).toEqual({
+      memory: false,
+      webBrowsing: true,
+      interactiveCanvas: false,
+      actionCards: false,
+      fileReading: true,
+    });
   });
 });

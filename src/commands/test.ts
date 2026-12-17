@@ -46,7 +46,10 @@ function defaultMcpUrlForApiUrl(apiUrl: string | undefined): string {
   return `${apiUrl.replace(/\/+$/, "")}/mcp/specialists`;
 }
 
-function parseJsonRpcEnvelope(rawText: string, contentType: string | null): Record<string, unknown> {
+function parseJsonRpcEnvelope(
+  rawText: string,
+  contentType: string | null,
+): Record<string, unknown> {
   const isSse = contentType?.toLowerCase().includes("text/event-stream") ?? false;
   if (!isSse) {
     const parsed: unknown = JSON.parse(rawText);

@@ -8,11 +8,13 @@ export {
   resolveManifestPath,
   safeRelativePathSchema,
   specialistManifestSchema,
+  specialistCapabilitiesSchema,
   specialistMemorySchema,
   specialistPricingSchema,
   specialistToolSchema,
   type LoadedManifest,
   type PricingMode,
+  type SpecialistCapabilities,
   type SpecialistManifest,
   type SpecialistMemory,
   type SpecialistPricing,
@@ -100,11 +102,7 @@ export {
   type EarningsCommandResult,
   type PartnerPayoutsResponse,
 } from "./commands/earnings.js";
-export {
-  pullCommand,
-  type PullCommandOptions,
-  type PullCommandResult,
-} from "./commands/pull.js";
+export { pullCommand, type PullCommandOptions, type PullCommandResult } from "./commands/pull.js";
 export {
   trainCommand,
   type TrainCommandOptions,

@@ -157,6 +157,10 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
       longTerm: true,
       bundle: true,
     },
+    capabilities: {
+      interactiveCanvas: true,
+      actionCards: true,
+    },
     pricing: {
       mode: "tokens_only",
       priceCents: 0,

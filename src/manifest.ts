@@ -51,6 +51,16 @@ export const specialistMemorySchema = z.strictObject({
 });
 export type SpecialistMemory = z.infer<typeof specialistMemorySchema>;
 
+/** Built-in runtime capability toggles for a specialist manifest. */
+export const specialistCapabilitiesSchema = z.strictObject({
+  memory: z.boolean().optional(),
+  webBrowsing: z.boolean().optional(),
+  interactiveCanvas: z.boolean().optional(),
+  actionCards: z.boolean().optional(),
+  fileReading: z.boolean().optional(),
+});
+export type SpecialistCapabilities = z.infer<typeof specialistCapabilitiesSchema>;
+
 /** Creator hire pricing plan configuration (kept separate from internal token metering). */
 export const specialistPricingSchema = z
   .strictObject({
@@ -103,7 +113,11 @@ export const specialistManifestSchema = z.strictObject({
   skills: z.array(safeRelativePathSchema),
   knowledge: z.array(safeRelativePathSchema).optional(),
   tools: z.array(specialistToolSchema),
+  preferredModel: z.string().trim().min(1).max(160).optional(),
+  modelMode: z.enum(["default", "pinned"]).optional(),
+  delegateModels: z.array(z.string().trim().min(1).max(160)).max(6).optional(),
   memory: specialistMemorySchema,
+  capabilities: specialistCapabilitiesSchema.optional(),
   pricing: specialistPricingSchema,
   evalsFile: safeRelativePathSchema,
 });

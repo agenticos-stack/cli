@@ -262,7 +262,9 @@ export async function runCli(
         const noBrowser = boolFlag(parsed.flags, "no-browser");
         const email = stringFlag(parsed.flags, "email");
         const explicitApiKey = stringFlag(parsed.flags, "api-key");
-        const apiKey = web ? undefined : explicitApiKey ?? (email ? undefined : env.AGENTICOS_API_KEY);
+        const apiKey = web
+          ? undefined
+          : (explicitApiKey ?? (email ? undefined : env.AGENTICOS_API_KEY));
         const promptSink = parsed.json ? io.stderr : io.stdout;
         const result = await loginCommand({
           apiUrl: stringFlag(parsed.flags, "api-url"),
@@ -486,17 +488,26 @@ export async function runCli(
         } else {
           const patch = result.proposedPatch;
           const summaryLines: string[] = [];
-          if (patch.instructions) summaryLines.push(`  - instructions: ${patch.instructions.summary}`);
-          for (const s of patch.skills ?? []) summaryLines.push(`  - skill (${s.filename}): ${s.summary}`);
-          for (const k of patch.knowledge ?? []) summaryLines.push(`  - knowledge (${k.filename}): ${k.summary}`);
-          for (const t of patch.externalTools ?? []) summaryLines.push(`  - tool (${t.label}): ${t.summary}`);
-          for (const ev of patch.evalCases ?? []) summaryLines.push(`  - eval (${ev.id}): ${ev.summary}`);
+          if (patch.instructions)
+            summaryLines.push(`  - instructions: ${patch.instructions.summary}`);
+          for (const s of patch.skills ?? [])
+            summaryLines.push(`  - skill (${s.filename}): ${s.summary}`);
+          for (const k of patch.knowledge ?? [])
+            summaryLines.push(`  - knowledge (${k.filename}): ${k.summary}`);
+          for (const t of patch.externalTools ?? [])
+            summaryLines.push(`  - tool (${t.label}): ${t.summary}`);
+          for (const ev of patch.evalCases ?? [])
+            summaryLines.push(`  - eval (${ev.id}): ${ev.summary}`);
           io.stdout(
             [
               result.reply,
               ...(summaryLines.length > 0 ? ["", "Proposed changes:", ...summaryLines] : []),
               ...(result.applied
-                ? ["", `Applied to local files: ${result.filesModified.join(", ")}`, `Draft chat: ${result.previewUrl}`]
+                ? [
+                    "",
+                    `Applied to local files: ${result.filesModified.join(", ")}`,
+                    `Draft chat: ${result.previewUrl}`,
+                  ]
                 : ["", "Re-run with --apply to write these changes to local files."]),
               "",
             ].join("\n"),

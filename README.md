@@ -239,7 +239,7 @@ agenticos publish --dir ./hk-grant-advisor
 
 ### `agenticos pull <slug>`
 
-Download an existing specialist bundle (including its unpublished Draft if present) from `GET /v2/partners/specialists/:slug/bundle` into a local directory (`agenticos.specialist.json` plus all prompt, skill, knowledge, and eval files).
+Download an existing specialist bundle (including its unpublished Draft if present) from `GET /v2/partners/specialists/:slug/bundle?includeCapabilities=1` into a local directory (`agenticos.specialist.json` plus all prompt, skill, knowledge, and eval files).
 
 ```bash
 agenticos pull hk-grant-advisor
@@ -346,6 +346,10 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
     "longTerm": true,
     "bundle": true
   },
+  "capabilities": {
+    "interactiveCanvas": true,
+    "actionCards": true
+  },
   "pricing": {
     "mode": "per_task",
     "priceCents": 4800,
@@ -389,6 +393,12 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
   - `thread`: Per-conversation working memory
   - `longTerm`: Cross-session persistent user/workspace memory
   - `bundle`: Shared specialist bundle knowledge context
+- `capabilities` — Optional built-in runtime capability toggles (default `interactiveCanvas: true`, `actionCards: true` in `agenticos init`):
+  - `memory`: Enable persistent specialist memory (`boolean`)
+  - `webBrowsing`: Enable web search/browsing (`boolean`)
+  - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true` server-side)
+  - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true` server-side)
+  - `fileReading`: Enable attached file reading (`boolean`)
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
 
 ### Bundle Integrity & Security
