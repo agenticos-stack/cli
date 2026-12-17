@@ -19,7 +19,9 @@ import { evalCommand } from "./commands/eval.js";
 import { initCommand } from "./commands/init.js";
 import { loginCommand } from "./commands/login.js";
 import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
+import { pullCommand } from "./commands/pull.js";
 import { testCommand } from "./commands/test.js";
+import { trainCommand } from "./commands/train.js";
 import { validateCommand } from "./commands/validate.js";
 import { MANIFEST_FILENAME } from "./manifest.js";
 
@@ -933,5 +935,247 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(
       await runCli(["test", "--dir", dir, "Hello"], { io, configDir, env: {}, fetchImpl: draftFetch }),
     ).toBe(EXIT_CODES.AUTH_ERROR);
+  });
+
+  it("supports pull, train --apply, publish --draft payload flag, and test --draft", async () => {
+    const rootDir = makeTempDir();
+    const pullDir = join(rootDir, "saketreasure-pulled");
+    const configDir = makeTempDir();
+    const apiKey = "aosk_live_test_9911";
+
+    const mcpCalls: Array<Record<string, unknown>> = [];
+    const publishBodies: Array<Record<string, unknown>> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v2/partners/specialists/saketreasure-kikisakeshi/bundle")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialistId: "spec_sake_1",
+              slug: "saketreasure-kikisakeshi",
+              roleId: "saketreasure-kikisakeshi",
+              name: "SakeTreasure Kikisake-shi",
+              status: "listed",
+              hasUnpublishedDraft: true,
+              manifest: {
+                slug: "saketreasure-kikisakeshi",
+                roleId: "saketreasure-kikisakeshi",
+                name: "SakeTreasure Kikisake-shi",
+                version: "1.0.0",
+                category: "commerce",
+                summary: "Japanese sake advisor for SakeTreasure.",
+                promptFile: "prompt.md",
+                skills: ["skills/pairing-playbook.md"],
+                knowledge: ["knowledge/store-policy.md"],
+                tools: [
+                  {
+                    name: "search_catalog",
+                    description: "Search inventory",
+                    endpoint: "https://saketreasure.hk/api/products?q={q}",
+                    transport: "http_get",
+                  },
+                ],
+                memory: { thread: true, longTerm: true, bundle: true },
+                pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+                evalsFile: "evals.json",
+              },
+              files: [
+                { path: "prompt.md", content: "You are SakeTreasure Kikisake-shi.\n" },
+                {
+                  path: "skills/pairing-playbook.md",
+                  content: "# Pairing Playbook\nMatch umami & acidity.\n",
+                },
+                {
+                  path: "knowledge/store-policy.md",
+                  content: "# Store Policy\nChilled HK delivery.\n",
+                },
+                {
+                  path: "evals.json",
+                  content: JSON.stringify({
+                    cases: [
+                      {
+                        id: "baseline",
+                        input: "Recommend sake",
+                        assert: { contains: ["SakeTreasure"] },
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith("/v2/partners/studio/specialists/saketreasure-kikisakeshi/train")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              reply: "Routed budget cap to prompt, workflow to skill, and wood box to knowledge.",
+              proposedPatch: {
+                instructions: {
+                  next: "You are SakeTreasure Kikisake-shi.\nRespect buyer budget caps.\nMention HK$60 wood box.",
+                  summary: "+2 lines: budget & gift box rules",
+                },
+                skills: [
+                  {
+                    action: "upsert",
+                    filename: "gifting-budget-playbook.md",
+                    content:
+                      "# Gifting Budget Playbook\n1. Enforce buyer budget cap and subtract HK$60 gift box.",
+                    summary: "Added gifting playbook",
+                  },
+                ],
+                knowledge: [
+                  {
+                    action: "upsert",
+                    filename: "store-policy.md",
+                    content:
+                      "# Store Policy\n- Chilled HK delivery.\n- Paulownia wood box: HK$60.",
+                    summary: "Added HK$60 gift box",
+                  },
+                ],
+                externalTools: [
+                  {
+                    action: "upsert",
+                    label: "search_catalog",
+                    endpointUrl: "https://saketreasure.hk/api/products?q={q}&max_price={max_price}",
+                    description: "Filter stock by query & max_price",
+                    transport: "http_get",
+                    summary: "Added max_price query param",
+                  },
+                ],
+                evalCases: [
+                  {
+                    id: "eval-gift-cap",
+                    name: "Gifting budget cap",
+                    prompt: "Recommend 2 bottles under HK$800 with gift box",
+                    expectedIncludes: ["budget", "HK$60"],
+                    summary: "Regression guard",
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith("/v2/partners/specialists")) {
+        publishBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            id: "spec_sake_1",
+            slug: "saketreasure-kikisakeshi",
+            data: { specialist: { id: "spec_sake_1", status: "listed", evalPassed: false } },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://mcp.agenticos.hk/specialists") {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+          params?: { arguments?: Record<string, unknown> };
+        };
+        if (rpc.params?.arguments) mcpCalls.push(rpc.params.arguments);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                ok: true,
+                status: "done",
+                role_id: "saketreasure-kikisakeshi",
+                text: "Born Gold (HK$680) + HK$60 wood box = HK$740.",
+                thread_id: "thr_draft_1",
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    // 1. pull downloads files into pullDir
+    const pulled = await pullCommand({
+      slug: "saketreasure-kikisakeshi",
+      dir: pullDir,
+      apiKey,
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: mockFetch,
+    });
+    expect(pulled.hasUnpublishedDraft).toBe(true);
+    expect(pulled.filesWritten).toContain("skills/pairing-playbook.md");
+
+    // 2. train --apply updates prompt, adds skill, updates policy, tool, and evals
+    const trained = await trainCommand({
+      feedback: "Enforce budget cap and pass max_price to search_catalog with HK$60 box.",
+      dir: pullDir,
+      apply: true,
+      apiKey,
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: mockFetch,
+    });
+    expect(trained.applied).toBe(true);
+    expect(trained.filesModified).toContain("skills/gifting-budget-playbook.md");
+    expect(trained.previewUrl).toBe("https://chat.agenticos.hk/r/saketreasure-kikisakeshi?draft=1");
+    expect(readFileSync(join(pullDir, "skills/gifting-budget-playbook.md"), "utf8")).toContain(
+      "subtract HK$60 gift box",
+    );
+    expect(readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8")).toContain("max_price={max_price}");
+
+    // 3. eval & publish --draft forwards draft: true
+    const pubRes = await publishCommand({
+      dir: pullDir,
+      draft: true,
+      apiKey,
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: mockFetch,
+    });
+    expect(pubRes.draft).toBe(true);
+    expect(publishBodies[0]?.draft).toBe(true);
+
+    // 4. test --draft sends draft: true to call_specialist and sets ?draft=1 previewUrl
+    const testRes = await testCommand({
+      prompt: "Recommend 2 bottles under HK$800 with gift box",
+      dir: pullDir,
+      draft: true,
+      apiKey,
+      configDir,
+      fetchImpl: mockFetch,
+    });
+    expect(mcpCalls[0]?.draft).toBe(true);
+    expect(testRes.previewUrl).toBe("https://chat.agenticos.hk/r/saketreasure-kikisakeshi?draft=1");
+
+    // 5. CLI dispatcher supports pull & train --json
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runCli(
+      [
+        "train",
+        "Keep HK$800 cap",
+        "--dir",
+        pullDir,
+        "--json",
+        "--api-key",
+        apiKey,
+        "--api-url",
+        "https://api.example.test",
+      ],
+      { io: { stdout: (c) => stdout.push(c), stderr: (c) => stderr.push(c) }, configDir, env: {}, fetchImpl: mockFetch },
+    );
+    expect(code).toBe(EXIT_CODES.OK);
+    expect(JSON.parse(stdout.join(""))).toMatchObject({ ok: true, command: "train", applied: false });
   });
 });

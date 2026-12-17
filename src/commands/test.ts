@@ -15,6 +15,7 @@ export type TestCommandOptions = ConfigLocationOptions & {
   dir?: string | undefined;
   slug?: string | undefined;
   thread?: string | undefined;
+  draft?: boolean | undefined;
   mcpUrl?: string | undefined;
   apiUrl?: string | undefined;
   apiKey?: string | undefined;
@@ -221,7 +222,7 @@ export async function testCommand(options: TestCommandOptions): Promise<TestComm
   const mcpUrl = (
     options.mcpUrl?.trim() || defaultMcpUrlForApiUrl(options.apiUrl?.trim() || credentials?.apiUrl)
   ).replace(/\/+$/, "");
-  const previewUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(roleId)}`;
+  const previewUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(roleId)}${options.draft ? "?draft=1" : ""}`;
   const fetchFn = options.fetchImpl ?? fetch;
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 
@@ -230,6 +231,7 @@ export async function testCommand(options: TestCommandOptions): Promise<TestComm
     message: prompt,
     ...(options.thread?.trim() ? { thread_id: options.thread.trim() } : {}),
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
+    ...(options.draft ? { draft: true } : {}),
     wait_seconds: 45,
   });
 

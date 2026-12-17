@@ -264,6 +264,7 @@ export async function publishCommand(
       bundleSha256,
       bundle,
       evalSummary: bundle.evalSummary,
+      ...(options.draft ? { draft: true } : {}),
     }),
   });
   if (!createResponse.ok) {

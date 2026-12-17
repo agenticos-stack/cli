@@ -8,6 +8,8 @@ import { startDevServer } from "./commands/dev.js";
 import { publishCommand } from "./commands/publish.js";
 import { earningsCommand } from "./commands/earnings.js";
 import { testCommand } from "./commands/test.js";
+import { pullCommand } from "./commands/pull.js";
+import { trainCommand } from "./commands/train.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -45,6 +47,7 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const BOOLEAN_FLAGS = new Set([
+  "apply",
   "draft",
   "dry-run",
   "force",
@@ -159,7 +162,9 @@ export function cliHelpText(): string {
     "  eval                   Execute specialist eval suite and enforce pass threshold",
     "  dev                    Start local HTTP (/health, /chat) and Streamable HTTP MCP (/mcp) server",
     "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run)",
-    "  test <prompt>          Run a live pre-publish test turn via MCP against your draft or live agent",
+    "  pull <slug>            Download an existing specialist (Draft if present) into local files",
+    '  train "<feedback>"     Send natural-language feedback to Specialist Trainer (--apply to write)',
+    "  test <prompt>          Run a live pre-publish test turn via MCP (--draft for unpublished draft)",
     "  earnings               Query GET /v2/partners/payouts and display 80/20 payout summary",
     "",
     "Global Options:",
@@ -429,12 +434,83 @@ export async function runCli(
         return EXIT_CODES.OK;
       }
 
+      case "pull": {
+        const slug = parsed.positionals[0];
+        if (!slug) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Usage: agenticos pull <slug> [--dir <path>] [--force]",
+          );
+        }
+        const result = await pullCommand({
+          slug,
+          dir: stringFlag(parsed.flags, "dir"),
+          force: boolFlag(parsed.flags, "force"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(
+            `Pulled "${result.slug}" into ${result.rootDir}${result.hasUnpublishedDraft ? " (includes unpublished Draft)" : ""}\nFiles:\n  - ${result.filesWritten.join("\n  - ")}\n`,
+          );
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "train": {
+        const feedback = parsed.positionals.join(" ").trim();
+        if (!feedback) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            'Usage: agenticos train "<feedback>" [--dir <path>] [--apply]',
+          );
+        }
+        const result = await trainCommand({
+          feedback,
+          dir: stringFlag(parsed.flags, "dir"),
+          slug: stringFlag(parsed.flags, "slug"),
+          apply: boolFlag(parsed.flags, "apply"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          const patch = result.proposedPatch;
+          const summaryLines: string[] = [];
+          if (patch.instructions) summaryLines.push(`  - instructions: ${patch.instructions.summary}`);
+          for (const s of patch.skills ?? []) summaryLines.push(`  - skill (${s.filename}): ${s.summary}`);
+          for (const k of patch.knowledge ?? []) summaryLines.push(`  - knowledge (${k.filename}): ${k.summary}`);
+          for (const t of patch.externalTools ?? []) summaryLines.push(`  - tool (${t.label}): ${t.summary}`);
+          for (const ev of patch.evalCases ?? []) summaryLines.push(`  - eval (${ev.id}): ${ev.summary}`);
+          io.stdout(
+            [
+              result.reply,
+              ...(summaryLines.length > 0 ? ["", "Proposed changes:", ...summaryLines] : []),
+              ...(result.applied
+                ? ["", `Applied to local files: ${result.filesModified.join(", ")}`, `Draft chat: ${result.previewUrl}`]
+                : ["", "Re-run with --apply to write these changes to local files."]),
+              "",
+            ].join("\n"),
+          );
+        }
+        return EXIT_CODES.OK;
+      }
+
       case "test": {
         const prompt = parsed.positionals.join(" ").trim();
         if (!prompt) {
           throw new CliError(
             EXIT_CODES.USAGE_ERROR,
-            'Usage: agenticos test "<prompt>" [--dir <path>] [--slug <roleId>]',
+            'Usage: agenticos test "<prompt>" [--dir <path>] [--slug <roleId>] [--draft]',
           );
         }
         const result = await testCommand({
@@ -442,6 +518,7 @@ export async function runCli(
           dir: stringFlag(parsed.flags, "dir"),
           slug: stringFlag(parsed.flags, "slug"),
           thread: stringFlag(parsed.flags, "thread"),
+          draft: boolFlag(parsed.flags, "draft"),
           mcpUrl: stringFlag(parsed.flags, "mcp-url"),
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,

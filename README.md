@@ -36,11 +36,17 @@ agenticos eval
 # 5. Start the local HTTP + Streamable HTTP MCP dev server
 agenticos dev
 
-# 6. Verify deterministic bundle + SHA-256 checksum, then publish
+# 6. Verify deterministic bundle + SHA-256 checksum, save draft, test live, train, or publish
 agenticos publish --dry-run
+agenticos publish --draft
+agenticos test "Summarize SME BUD Fund readiness" --draft
+agenticos train "Make tone more concise and add a TVP check" --apply
 agenticos publish
 
-# 7. Check your 80/20 hire-fee payout summary
+# 7. Pull an existing specialist (including unpublished draft if present)
+agenticos pull hk-grant-advisor
+
+# 8. Check your 80/20 hire-fee payout summary
 agenticos earnings
 ```
 
@@ -207,11 +213,14 @@ Endpoints exposed:
 
 ### `agenticos publish`
 
-Run `validate` and `eval`, assemble a deterministic canonical JSON bundle with per-file and overall SHA-256 checksums (`bundleSha256`), and upload + submit the specialist to the AgenticOS Partner API (`POST /v2/partners/specialists` followed by `POST /v2/partners/specialists/:id/submit`).
+Run `validate` and `eval`, assemble a deterministic canonical JSON bundle with per-file and overall SHA-256 checksums (`bundleSha256`), and upload + submit the specialist to the AgenticOS Partner API (`POST /v2/partners/specialists` followed by `POST /v2/partners/specialists/:id/submit`). Pass `--draft` to save an unpublished Draft without submitting for review.
 
 ```bash
 # Preview the deterministic bundle and SHA-256 without uploading
 agenticos publish --dir ./hk-grant-advisor --dry-run
+
+# Save an unpublished Draft (with live preview URL) without submitting for review
+agenticos publish --dir ./hk-grant-advisor --draft
 
 # Publish and submit for marketplace review
 agenticos publish --dir ./hk-grant-advisor
@@ -221,7 +230,72 @@ agenticos publish --dir ./hk-grant-advisor
 
 - `--dir <path>` — Specialist directory (defaults to current working directory)
 - `--dry-run` — Validate, eval, and compute `bundleSha256` locally without network requests
+- `--draft` — Upload and save as an unpublished Draft without submitting for marketplace review
 - `--threshold <0..1>` — Override eval pass threshold for the publish gate
+- `--api-url <url>` — Override Partner API base URL
+- `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
+
+---
+
+### `agenticos pull <slug>`
+
+Download an existing specialist bundle (including its unpublished Draft if present) from `GET /v2/partners/specialists/:slug/bundle` into a local directory (`agenticos.specialist.json` plus all prompt, skill, knowledge, and eval files).
+
+```bash
+agenticos pull hk-grant-advisor
+agenticos pull hk-grant-advisor --dir ./hk-grant-advisor --force
+```
+
+**Options:**
+
+- `--dir <path>` — Target directory (defaults to `./<slug>`)
+- `--force` — Overwrite existing local files
+- `--api-url <url>` — Override Partner API base URL
+- `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
+
+---
+
+### `agenticos train "<feedback>"`
+
+Send natural-language coaching feedback—along with your local workspace bundle overrides (prompt, skills, and knowledge)—to the Specialist Trainer (`POST /v2/partners/studio/specialists/:slug/train`). Review proposed patches and re-run with `--apply` to write changes directly to local files.
+
+```bash
+# Preview proposed prompt, skill, knowledge, tool, and eval updates
+agenticos train "Add a concise TVP eligibility checklist"
+
+# Apply proposed changes directly to local files
+agenticos train "Add a concise TVP eligibility checklist" --apply
+```
+
+**Options:**
+
+- `--dir <path>` — Specialist directory (defaults to current working directory)
+- `--slug <slug>` — Override target specialist slug from `agenticos.specialist.json`
+- `--apply` — Write proposed instructions, skills, knowledge, tools, and eval cases to local files
+- `--api-url <url>` — Override Partner API base URL
+- `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
+
+---
+
+### `agenticos test "<prompt>"`
+
+Run a live cloud test turn against your specialist over Streamable HTTP MCP (`call_specialist` / `get_run_status`). Pass `--draft` to target an unpublished Draft revision (`?draft=1`).
+
+```bash
+# Test the active/submitted specialist
+agenticos test "What evidence is required for BUD Fund?"
+
+# Test the unpublished Draft revision
+agenticos test "Walk me through the updated TVP checklist" --draft
+```
+
+**Options:**
+
+- `--dir <path>` — Specialist directory (defaults to current working directory)
+- `--slug <roleId>` — Target specialist `roleId` without reading local manifest
+- `--thread <threadId>` — Continue an existing conversation thread
+- `--draft` — Target the unpublished Draft revision and return a `?draft=1` preview URL
+- `--mcp-url <url>` — Override MCP endpoint (defaults to `https://mcp.agenticos.hk/specialists`)
 - `--api-url <url>` — Override Partner API base URL
 - `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
 

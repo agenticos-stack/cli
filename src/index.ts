@@ -101,6 +101,17 @@ export {
   type PartnerPayoutsResponse,
 } from "./commands/earnings.js";
 export {
+  pullCommand,
+  type PullCommandOptions,
+  type PullCommandResult,
+} from "./commands/pull.js";
+export {
+  trainCommand,
+  type TrainCommandOptions,
+  type TrainCommandProposedPatch,
+  type TrainCommandResult,
+} from "./commands/train.js";
+export {
   CliError,
   EXIT_CODES,
   cliHelpText,
