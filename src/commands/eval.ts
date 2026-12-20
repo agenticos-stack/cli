@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_API_URL, readCredentials, type ConfigLocationOptions } from "../config.js";
 import { CliError, EXIT_CODES } from "../errors.js";
 import { formatZodError } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
@@ -10,8 +11,13 @@ import {
 
 /** Assertion rules supported by an eval test case. */
 export const evalAssertionSchema = z.strictObject({
-  contains: z.array(z.string().min(1)).optional(),
-  notContains: z.array(z.string().min(1)).optional(),
+  contains: z.array(z.string().min(1)).max(12).optional(),
+  notContains: z.array(z.string().min(1)).max(12).optional(),
+  mustCallTools: z.array(z.string().min(1)).max(8).optional(),
+  mustNotCallTools: z.array(z.string().min(1)).max(8).optional(),
+  mustRenderSurface: z.array(z.string().min(1)).max(4).optional(),
+  mustPublishCanvas: z.boolean().optional(),
+  rubric: z.string().trim().min(1).max(500).optional(),
   regex: z.string().min(1).optional(),
   minLength: z.number().int().nonnegative().optional(),
   maxLength: z.number().int().positive().optional(),
@@ -21,8 +27,8 @@ export type EvalAssertion = z.infer<typeof evalAssertionSchema>;
 /** Single specialist evaluation case. */
 export const evalCaseSchema = z.strictObject({
   id: z.string().min(1),
-  name: z.string().min(1).optional(),
-  input: z.string().min(1),
+  name: z.string().trim().min(1).max(160).optional(),
+  input: z.string().trim().min(1).max(1000),
   skill: z.string().min(1).optional(),
   assert: evalAssertionSchema,
 });
@@ -41,6 +47,14 @@ export type EvalEvaluator = (
   bundle: LoadedSpecialistBundle,
 ) => Promise<string> | string;
 
+/** Tool trace emitted by a remote live eval case. */
+export type EvalToolTrace = {
+  name: string;
+  ok: boolean;
+  latencyMs: number;
+  summary?: string | undefined;
+};
+
 /** Result of evaluating a single test case. */
 export type EvalCaseResult = {
   id: string;
@@ -48,6 +62,12 @@ export type EvalCaseResult = {
   passed: boolean;
   failures: string[];
   outputLength: number;
+  toolsCalled?: EvalToolTrace[] | undefined;
+  surfacesRendered?: string[] | undefined;
+  canvasPublished?: boolean | undefined;
+  judgeScore?: number | undefined;
+  judgeGrounded?: boolean | undefined;
+  judgeReason?: string | undefined;
 };
 
 /** Aggregated result returned by `evalCommand`. */
@@ -58,14 +78,22 @@ export type EvalCommandResult = {
   total: number;
   passedCount: number;
   failedCount: number;
+  mode?: "static" | "live" | undefined;
+  modelLabel?: string | undefined;
+  totalTokensUsed?: number | undefined;
+  judgeEnabled?: boolean | undefined;
   results: EvalCaseResult[];
 };
 
 /** Options for `agenticos eval`. */
-export type EvalCommandOptions = {
+export type EvalCommandOptions = ConfigLocationOptions & {
   dir?: string | undefined;
   threshold?: number | undefined;
   endpoint?: string | undefined;
+  live?: boolean | undefined;
+  judge?: boolean | undefined;
+  apiUrl?: string | undefined;
+  apiKey?: string | undefined;
   evaluator?: EvalEvaluator | undefined;
   fetchImpl?: typeof fetch | undefined;
 };
@@ -185,6 +213,153 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
   }
 
   const fetchFn = options.fetchImpl ?? fetch;
+
+  if (options.live) {
+    const creds = readCredentials({
+      configDir: options.configDir,
+      env: options.env,
+    });
+    const apiKey =
+      options.apiKey?.trim() || options.env?.AGENTICOS_API_KEY?.trim() || creds?.apiKey;
+    if (!apiKey) {
+      throw new CliError(
+        EXIT_CODES.AUTH_ERROR,
+        "Authentication required for live LLM evals. Run `agenticos login` or pass --api-key <aosk_...>.",
+      );
+    }
+    const baseUrl = (
+      options.apiUrl?.trim() ||
+      options.env?.AGENTICOS_API_URL?.trim() ||
+      creds?.apiUrl ||
+      DEFAULT_API_URL
+    ).replace(/\/+$/, "");
+
+    const listRes = await fetchFn(`${baseUrl}/v2/partners/specialists`, {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+      },
+    });
+    if (listRes.status === 401 || listRes.status === 403) {
+      throw new CliError(EXIT_CODES.AUTH_ERROR, "Stored Partner API key was rejected.");
+    }
+    if (!listRes.ok) {
+      throw new CliError(
+        EXIT_CODES.RUNTIME_ERROR,
+        `Failed to list specialists from Partner API (HTTP ${listRes.status}).`,
+      );
+    }
+    const listJson = (await listRes.json()) as {
+      data?: { specialists?: Array<{ id?: string; slug?: string; roleId?: string }> };
+      specialists?: Array<{ id?: string; slug?: string; roleId?: string }>;
+    };
+    const rows = listJson.data?.specialists ?? listJson.specialists ?? [];
+    const target = rows.find(
+      (r) => r.slug === bundle.manifest.slug || r.roleId === bundle.manifest.roleId,
+    );
+    if (!target?.id) {
+      throw new CliError(
+        EXIT_CODES.VALIDATION_ERROR,
+        `Specialist "${bundle.manifest.slug}" not found on server. Run \`agenticos publish --draft\` first before running --live evals.`,
+      );
+    }
+
+    const evalRes = await fetchFn(
+      `${baseUrl}/v2/partners/specialists/${encodeURIComponent(target.id)}/eval`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          mode: "live",
+          ...(options.judge ? { useJudge: true } : {}),
+        }),
+      },
+    );
+    if (!evalRes.ok) {
+      let msg = `Live eval request failed (HTTP ${evalRes.status}).`;
+      try {
+        const errBody = (await evalRes.json()) as { error?: { message?: string } };
+        if (errBody.error?.message) msg = errBody.error.message;
+      } catch {
+        // Keep HTTP error message cleanly.
+      }
+      throw new CliError(
+        evalRes.status === 401 ? EXIT_CODES.AUTH_ERROR : EXIT_CODES.RUNTIME_ERROR,
+        msg,
+      );
+    }
+
+    const payload = (await evalRes.json()) as {
+      data?: {
+        eval?: {
+          modelLabel?: string;
+          totalTokensUsed?: number;
+          judgeEnabled?: boolean;
+        };
+        evalRun?: {
+          modelLabel?: string;
+          totalTokensUsed?: number;
+          judgeEnabled?: boolean;
+          cases?: Array<{
+            id: string;
+            name?: string;
+            passed: boolean;
+            note?: string;
+            replyPreview?: string;
+            toolsCalled?: EvalToolTrace[];
+            surfacesRendered?: string[];
+            canvasPublished?: boolean;
+            judgeScore?: number;
+            judgeGrounded?: boolean;
+            judgeReason?: string;
+          }>;
+        };
+      };
+    };
+
+    const evalRun = payload.data?.evalRun;
+    const serverCases = evalRun?.cases ?? [];
+    const mappedResults: EvalCaseResult[] = serverCases.map((entry) => ({
+      id: entry.id,
+      ...(entry.name ? { name: entry.name } : {}),
+      passed: entry.passed,
+      failures: entry.passed ? [] : [entry.note ?? "Live eval assertion failed."],
+      outputLength: entry.replyPreview?.length ?? 0,
+      ...(entry.toolsCalled ? { toolsCalled: entry.toolsCalled } : {}),
+      ...(entry.surfacesRendered ? { surfacesRendered: entry.surfacesRendered } : {}),
+      ...(entry.canvasPublished !== undefined ? { canvasPublished: entry.canvasPublished } : {}),
+      ...(entry.judgeScore !== undefined ? { judgeScore: entry.judgeScore } : {}),
+      ...(entry.judgeGrounded !== undefined ? { judgeGrounded: entry.judgeGrounded } : {}),
+      ...(entry.judgeReason ? { judgeReason: entry.judgeReason } : {}),
+    }));
+
+    const total = mappedResults.length;
+    const passedCount = mappedResults.filter((entry) => entry.passed).length;
+    const failedCount = total - passedCount;
+    const passRate = total === 0 ? 0 : passedCount / total;
+    return {
+      passed: passRate >= threshold && total > 0,
+      passRate,
+      threshold,
+      total,
+      passedCount,
+      failedCount,
+      mode: "live",
+      ...((evalRun?.modelLabel ?? payload.data?.eval?.modelLabel)
+        ? { modelLabel: evalRun?.modelLabel ?? payload.data?.eval?.modelLabel }
+        : {}),
+      ...(evalRun?.totalTokensUsed !== undefined
+        ? { totalTokensUsed: evalRun.totalTokensUsed }
+        : {}),
+      ...(evalRun?.judgeEnabled !== undefined ? { judgeEnabled: evalRun.judgeEnabled } : {}),
+      results: mappedResults,
+    };
+  }
+
   const results: EvalCaseResult[] = [];
 
   for (const evalCase of suite.cases) {

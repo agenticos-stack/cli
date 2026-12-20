@@ -7,8 +7,69 @@ import { CliError, EXIT_CODES } from "./errors.js";
 export const MANIFEST_FILENAME = "agenticos.specialist.json";
 
 /** Supported specialist hire pricing modes. */
-export const PRICING_MODES = ["tokens_only", "per_task", "per_day", "per_month"] as const;
+export const PRICING_MODES = [
+  "tokens_only",
+  "per_task",
+  "per_hour",
+  "per_day",
+  "per_week",
+  "per_month",
+] as const;
 export type PricingMode = (typeof PRICING_MODES)[number];
+
+/** Canonical specialist Colleague Bean avatar look presets (matches marketplace role looks). */
+export const SPECIALIST_LOOKS = [
+  "operations",
+  "support",
+  "content",
+  "custom",
+  "reception",
+  "bookkeeper",
+  "builder",
+  "designer",
+  "tester",
+  "guard",
+  "robot",
+  "whatsapp-cs",
+] as const;
+export type SpecialistLook = (typeof SPECIALIST_LOOKS)[number];
+
+export const SPECIALIST_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Verify PNG, JPEG, or WebP raster magic bytes (rejects SVG/HTML uploads). */
+export function detectRasterAvatar(
+  bytes: Uint8Array,
+): { ext: "png" | "jpg" | "webp"; contentType: "image/png" | "image/jpeg" | "image/webp" } | null {
+  if (bytes.length < 12) return null;
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { ext: "png", contentType: "image/png" };
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: "jpg", contentType: "image/jpeg" };
+  }
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { ext: "webp", contentType: "image/webp" };
+  }
+  return null;
+}
 
 /** Safe relative POSIX-style file path that cannot escape the specialist root. */
 export const safeRelativePathSchema = z
@@ -43,6 +104,41 @@ export const specialistToolSchema = z.union([
 ]);
 export type SpecialistTool = z.infer<typeof specialistToolSchema>;
 
+// Kept standalone for the npm CLI; matches the public partner-widget contract.
+const hostParameter = z.union([
+  z.strictObject({ type: z.enum(["string", "boolean"]) }),
+  z
+    .strictObject({
+      type: z.literal("integer"),
+      minimum: z.int().optional(),
+      maximum: z.int().optional(),
+    })
+    .refine(
+      ({ minimum, maximum }) =>
+        minimum === undefined || maximum === undefined || minimum <= maximum,
+    ),
+]);
+const hostActions = z
+  .array(
+    z.strictObject({
+      name: z
+        .string()
+        .max(64)
+        .regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/),
+      label: z.string().trim().min(1).max(64),
+      description: z.string().trim().min(1).max(300),
+      requiresConfirmation: z.boolean(),
+      parameters: z
+        .record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/), hostParameter)
+        .refine((fields) => Object.keys(fields).length <= 12),
+    }),
+  )
+  .max(16)
+  .refine(
+    (items) => new Set(items.map((item) => item.name)).size === items.length,
+    "Duplicate host action",
+  );
+
 /** 3-tier memory configuration matching ConsumerAgentDO capabilities. */
 export const specialistMemorySchema = z.strictObject({
   thread: z.boolean(),
@@ -57,9 +153,104 @@ export const specialistCapabilitiesSchema = z.strictObject({
   webBrowsing: z.boolean().optional(),
   interactiveCanvas: z.boolean().optional(),
   actionCards: z.boolean().optional(),
+  audioCapture: z.boolean().optional(),
+  mediaGeneration: z.boolean().optional(),
   fileReading: z.boolean().optional(),
+  reminders: z.boolean().optional(),
 });
 export type SpecialistCapabilities = z.infer<typeof specialistCapabilitiesSchema>;
+
+const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Expected #RRGGBB hex color");
+
+/** Canvas visual theme & inline/panel default display options for a specialist manifest. */
+export const specialistCanvasSchema = z.strictObject({
+  theme: z.enum(["editorial", "custom"]).optional(),
+  defaultDisplay: z.enum(["panel", "inline", "auto"]).optional(),
+  inlineMaxHeightPx: z.number().int().min(220).max(520).optional(),
+  tokens: z
+    .strictObject({
+      accent: hexColorSchema.optional(),
+      paper: hexColorSchema.optional(),
+      ink: hexColorSchema.optional(),
+    })
+    .optional(),
+});
+export type SpecialistCanvasConfig = z.infer<typeof specialistCanvasSchema>;
+
+/** Open-benchmark Private Image Review configuration for a specialist manifest. */
+export const specialistImageReviewSchema = z.strictObject({
+  enabled: z.boolean(),
+  workflow: z.literal("guided").optional(),
+  requiredSkill: z
+    .string()
+    .min(1)
+    .max(230)
+    .regex(/^[^/\\\s\0][^/\\\0]*$/)
+    .optional(),
+  mode: z.enum(["private"]).optional(),
+  display: z.enum(["panel"]).optional(),
+  locale: z.enum(["auto", "en", "zh-HK"]).optional(),
+  focusDetector: z.enum(["none", "dark-marks"]).optional(),
+  overlay: z
+    .strictObject({
+      defaultGrid: z.enum(["none", "thirds", "mi", "jiugong", "bagua"]).optional(),
+      allowUserReference: z.boolean().optional(),
+    })
+    .optional(),
+  benchmarks: z
+    .strictObject({
+      allowCustom: z.boolean().optional(),
+      promptHint: z.string().trim().max(240).optional(),
+      presets: z
+        .array(
+          z.strictObject({
+            id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/),
+            label: z.string().trim().min(1).max(64),
+            criteria: z.string().trim().min(1).max(240),
+          }),
+        )
+        .max(12)
+        .optional(),
+    })
+    .optional(),
+  labels: z
+    .strictObject({
+      eyebrow: z.string().trim().min(1).max(48).optional(),
+      observation: z.string().trim().min(1).max(48).optional(),
+      action: z.string().trim().min(1).max(48).optional(),
+    })
+    .optional(),
+});
+export type SpecialistImageReviewConfig = z.infer<typeof specialistImageReviewSchema>;
+
+/** Single active pricing tier inside a manifest `pricing.plans` list. */
+export const specialistPricingPlanSchema = z
+  .strictObject({
+    mode: z.enum(PRICING_MODES),
+    priceCents: z.number().int().nonnegative(),
+    currency: z
+      .string()
+      .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code (e.g. HKD, USD)"),
+    isDefault: z.boolean().optional(),
+    tasksIncluded: z.number().int().positive().optional(),
+  })
+  .superRefine((plan, ctx) => {
+    if (plan.mode === "tokens_only" && plan.priceCents !== 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["priceCents"],
+        message: "tokens_only pricing mode must set priceCents to 0",
+      });
+    }
+    if (plan.mode !== "tokens_only" && plan.priceCents <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["priceCents"],
+        message: `${plan.mode} pricing mode requires priceCents > 0`,
+      });
+    }
+  });
+export type SpecialistPricingPlan = z.infer<typeof specialistPricingPlanSchema>;
 
 /** Creator hire pricing plan configuration (kept separate from internal token metering). */
 export const specialistPricingSchema = z
@@ -69,6 +260,7 @@ export const specialistPricingSchema = z
     currency: z
       .string()
       .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code (e.g. HKD, USD)"),
+    plans: z.array(specialistPricingPlanSchema).min(1).max(1).optional(),
   })
   .superRefine((pricing, ctx) => {
     if (pricing.mode === "tokens_only" && pricing.priceCents !== 0) {
@@ -85,42 +277,103 @@ export const specialistPricingSchema = z
         message: `${pricing.mode} pricing mode requires priceCents > 0`,
       });
     }
+    if (pricing.plans) {
+      const seen = new Set<string>();
+      for (let i = 0; i < pricing.plans.length; i += 1) {
+        const plan = pricing.plans[i]!;
+        if (seen.has(plan.mode)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["plans", i, "mode"],
+            message: `Duplicate pricing mode "${plan.mode}" in pricing.plans`,
+          });
+        }
+        seen.add(plan.mode);
+      }
+    }
   });
 export type SpecialistPricing = z.infer<typeof specialistPricingSchema>;
 
 /** Zod schema for `agenticos.specialist.json`. */
-export const specialistManifestSchema = z.strictObject({
-  slug: z
-    .string()
-    .trim()
-    .min(2)
-    .max(64)
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "slug must be lowercase kebab-case"),
-  roleId: z
-    .string()
-    .trim()
-    .min(2)
-    .max(64)
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "roleId must be lowercase kebab-case"),
-  name: z.string().trim().min(1).max(120),
-  version: z
-    .string()
-    .regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, "version must be MAJOR.MINOR.PATCH")
-    .optional(),
-  category: z.string().trim().min(1).max(64),
-  summary: z.string().trim().min(1).max(500),
-  promptFile: safeRelativePathSchema,
-  skills: z.array(safeRelativePathSchema),
-  knowledge: z.array(safeRelativePathSchema).optional(),
-  tools: z.array(specialistToolSchema),
-  preferredModel: z.string().trim().min(1).max(160).optional(),
-  modelMode: z.enum(["default", "pinned"]).optional(),
-  delegateModels: z.array(z.string().trim().min(1).max(160)).max(6).optional(),
-  memory: specialistMemorySchema,
-  capabilities: specialistCapabilitiesSchema.optional(),
-  pricing: specialistPricingSchema,
-  evalsFile: safeRelativePathSchema,
-});
+export const specialistManifestSchema = z
+  .strictObject({
+    slug: z
+      .string()
+      .trim()
+      .min(2)
+      .max(64)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "slug must be lowercase kebab-case"),
+    roleId: z
+      .string()
+      .trim()
+      .min(2)
+      .max(64)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "roleId must be lowercase kebab-case"),
+    name: z.string().trim().min(1).max(120),
+    version: z
+      .string()
+      .regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, "version must be MAJOR.MINOR.PATCH")
+      .optional(),
+    category: z.string().trim().min(1).max(64),
+    look: z.enum(SPECIALIST_LOOKS).optional(),
+    avatar: safeRelativePathSchema.optional(),
+    summary: z.string().trim().min(1).max(500),
+    promptFile: safeRelativePathSchema,
+    skills: z.array(safeRelativePathSchema),
+    knowledge: z.array(safeRelativePathSchema).optional(),
+    templates: z.array(safeRelativePathSchema).optional(),
+    tools: z.array(specialistToolSchema),
+    hostActions: hostActions.optional(),
+    preferredModel: z.string().trim().min(1).max(160).optional(),
+    modelMode: z.enum(["default", "pinned"]).optional(),
+    delegateModels: z.array(z.string().trim().min(1).max(160)).max(6).optional(),
+    memory: specialistMemorySchema,
+    capabilities: specialistCapabilitiesSchema.optional(),
+    canvas: specialistCanvasSchema.optional(),
+    imageReview: specialistImageReviewSchema.optional(),
+    starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
+    locales: z
+      .strictObject({
+        en: z
+          .strictObject({
+            title: z.string().trim().min(1).max(120).optional(),
+            summary: z.string().trim().min(1).max(500).optional(),
+            welcomeMessage: z.string().trim().min(1).max(320).optional(),
+            starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
+          })
+          .optional(),
+        zhHk: z
+          .strictObject({
+            title: z.string().trim().min(1).max(120).optional(),
+            summary: z.string().trim().min(1).max(500).optional(),
+            welcomeMessage: z.string().trim().min(1).max(320).optional(),
+            starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
+          })
+          .optional(),
+      })
+      .optional(),
+    pricing: specialistPricingSchema,
+    evalsFile: safeRelativePathSchema,
+  })
+  .superRefine((manifest, ctx) => {
+    const required = manifest.imageReview?.requiredSkill;
+    if (required === undefined) return;
+    const matches = manifest.skills.filter(
+      (path) => (path.split("/").pop() ?? "").replace(/\.md$/i, "") === required,
+    );
+    if (
+      manifest.imageReview?.workflow !== "guided" ||
+      required.trim() !== required ||
+      matches.length !== 1
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["imageReview", "requiredSkill"],
+        message:
+          "requiredSkill requires guided review and must exactly match one bundled skill basename without .md",
+      });
+    }
+  });
 export type SpecialistManifest = z.infer<typeof specialistManifestSchema>;
 
 /** Loaded manifest alongside resolved filesystem locations. */
@@ -208,6 +461,19 @@ export function readContainedRegularFile(
   relativePath: string,
   label: string,
 ): string {
+  const bytes = readContainedBinaryFile(rootDir, relativePath, label);
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * Safely read binary bytes from a regular file inside `rootDir`, rejecting symlinks,
+ * directories, missing files, and realpath escapes.
+ */
+export function readContainedBinaryFile(
+  rootDir: string,
+  relativePath: string,
+  label: string,
+): Uint8Array {
   const resolvedPath = resolveManifestPath(rootDir, relativePath);
   if (!existsSync(resolvedPath)) {
     throw new CliError(EXIT_CODES.VALIDATION_ERROR, `Missing ${label} file: ${relativePath}`);
@@ -228,7 +494,7 @@ export function readContainedRegularFile(
   const realRoot = realpathSync(resolve(rootDir));
   const realTarget = realpathSync(resolvedPath);
   assertInsideRoot(realRoot, realTarget, relativePath);
-  return readFileSync(realTarget, "utf8");
+  return new Uint8Array(readFileSync(realTarget));
 }
 
 /** Format Zod validation issues into readable single-line strings. */

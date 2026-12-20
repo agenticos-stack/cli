@@ -110,6 +110,14 @@ export {
   type TrainCommandResult,
 } from "./commands/train.js";
 export {
+  parseExpiresHours,
+  previewCommand,
+  type PreviewAction,
+  type PreviewCommandOptions,
+  type PreviewCommandResult,
+  type PreviewLinkItem,
+} from "./commands/preview.js";
+export {
   CliError,
   EXIT_CODES,
   cliHelpText,
