@@ -6,6 +6,13 @@ import { assertNoInternalCostLeak } from "../security.js";
 
 const previewLinkStatusSchema = z.enum(["active", "expired", "revoked"]);
 
+const previewLinkTesterSchema = z.object({
+  id: z.string().min(1),
+  maskedEmail: z.string().min(1),
+  redeemedAt: z.number().int().nonnegative(),
+  lastUsedAt: z.number().int().nonnegative(),
+});
+
 const previewLinkSchema = z.object({
   id: z.string().min(1),
   specialistId: z.string().min(1),
@@ -17,6 +24,7 @@ const previewLinkSchema = z.object({
   revokedAt: z.number().int().positive().nullable(),
   createdAt: z.number().int().positive(),
   status: previewLinkStatusSchema,
+  testers: z.array(previewLinkTesterSchema).optional(),
 });
 
 const previewLinkCreateResponseSchema = z.object({
@@ -179,6 +187,13 @@ function formatListResult(slug: string, links: PreviewLinkItem[]): string {
     lines.push(
       `  - ${link.id} [${link.status}] ${link.tokenPrefix}... | ${link.redemptionCount}/${limit} used | exp ${formatExpiry(link.expiresAt)}${label}`,
     );
+    if (link.testers && link.testers.length > 0) {
+      for (const tester of link.testers) {
+        lines.push(
+          `      • ${tester.maskedEmail} (last used ${formatExpiry(tester.lastUsedAt).slice(0, 10)})`,
+        );
+      }
+    }
   }
   const formatted = lines.join("\n");
   assertNoInternalCostLeak(formatted, "preview-list");

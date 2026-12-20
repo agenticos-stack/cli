@@ -2073,6 +2073,14 @@ describe("previewCommand and CLI preview subcommands", () => {
       revokedAt: null,
       createdAt,
       status: "active" as const,
+      testers: [
+        {
+          id: "prvgrant_1",
+          maskedEmail: "pr***@harbour.hk",
+          redeemedAt: createdAt + 60_000,
+          lastUsedAt: createdAt + 120_000,
+        },
+      ],
     };
 
     const requests: Array<{
@@ -2188,6 +2196,7 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(listRes.action).toBe("list");
     expect(listRes.formatted).toContain("prvlink_abc123 [active] prv_secret...");
     expect(listRes.formatted).toContain("1/5 used");
+    expect(listRes.formatted).toContain("pr***@harbour.hk");
 
     const revokeOut: string[] = [];
     const revokeCode = await runCli(
