@@ -20,10 +20,11 @@ import { initCommand } from "./commands/init.js";
 import { loginCommand } from "./commands/login.js";
 import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
 import { pullCommand } from "./commands/pull.js";
+import { parseExpiresHours, previewCommand } from "./commands/preview.js";
 import { testCommand } from "./commands/test.js";
 import { trainCommand } from "./commands/train.js";
 import { validateCommand } from "./commands/validate.js";
-import { MANIFEST_FILENAME } from "./manifest.js";
+import { MANIFEST_FILENAME, specialistManifestSchema } from "./manifest.js";
 
 const tempDirs: string[] = [];
 
@@ -70,6 +71,34 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(evalRes.passed).toBe(true);
     expect(evalRes.passRate).toBe(1);
     expect(evalRes.passedCount).toBe(evalRes.total);
+  });
+
+  it("validates the names, bounds and confirmation policy for website actions", () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "shop-agent", targetDir: dir });
+    const path = join(dir, "agenticos.specialist.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    const action = {
+      name: "item.open",
+      label: "View",
+      description: "View item",
+      requiresConfirmation: false,
+      parameters: { id: { type: "integer", minimum: 1 } },
+    };
+    const accepts = (hostActions: unknown[]) => {
+      writeFileSync(path, JSON.stringify({ ...manifest, hostActions }));
+      return validateCommand({ dir }).valid;
+    };
+    expect(accepts([action])).toBe(true);
+    for (const invalid of [
+      [action, action],
+      [{ ...action, name: "open()" }],
+      [{ ...action, requiresConfirmation: undefined }],
+      [{ ...action, parameters: { id: { type: "integer", minimum: 3, maximum: 2 } } }],
+      [{ ...action, script: "alert(1)" }],
+    ]) {
+      expect(() => accepts(invalid)).toThrow(/hostActions/);
+    }
   });
 
   it("rejects opacity leaks, hardcoded secrets, and missing files during validate", () => {
@@ -451,6 +480,25 @@ describe("partner-cli commands & end-to-end workflows", () => {
     const badEvalValidation = validateCommand({ dir: badEvalBot });
     expect(badEvalValidation.valid).toBe(false);
     expect(badEvalValidation.errors.some((e) => e.includes("Invalid evalsFile"))).toBe(true);
+
+    // 4b. Oversized rubric (> 500 chars) rejected cleanly at validate time
+    writeFileSync(
+      join(badEvalBot, "evals/smoke.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [
+          {
+            id: "oversized_rubric",
+            input: "Check contract clause.",
+            assert: { rubric: "R".repeat(501) },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const rubricValidation = validateCommand({ dir: badEvalBot });
+    expect(rubricValidation.valid).toBe(false);
+    expect(rubricValidation.errors.some((e) => e.includes("Invalid evalsFile"))).toBe(true);
 
     // 5. initCommand rejects symlinked target directory
     const symTarget = join(workspace, "sym-target");
@@ -1269,6 +1317,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     };
     writeFileSync(manifestPath, `${JSON.stringify(customManifest, null, 2)}\n`, "utf8");
@@ -1280,6 +1329,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     });
 
@@ -1301,6 +1351,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     });
 
@@ -1353,6 +1404,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
                   webBrowsing: true,
                   interactiveCanvas: false,
                   actionCards: false,
+                  mediaGeneration: true,
                   fileReading: true,
                 },
                 pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
@@ -1397,6 +1449,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     });
     expect(
@@ -1407,6 +1460,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     });
 
@@ -1427,6 +1481,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     });
     const diskManifest = JSON.parse(
@@ -1437,7 +1492,737 @@ describe("partner-cli commands & end-to-end workflows", () => {
       webBrowsing: true,
       interactiveCanvas: false,
       actionCards: false,
+      mediaGeneration: true,
       fileReading: true,
     });
+  });
+
+  it("validates manifests with localized EN and zhHk starterPrompts", async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    writeFileSync(join(dir, "prompt.md"), "You are Starter Manifest Bot.", "utf8");
+    writeFileSync(
+      join(dir, "skills", "starter.md"),
+      "Starter guidance for bilingual prompts.",
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "evals.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [
+          {
+            id: "c1",
+            name: "Starter case",
+            skill: "skills/starter.md",
+            input: "Hi",
+            assert: { contains: ["Starter Manifest Bot"] },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        slug: "starter-manifest-bot",
+        roleId: "starter-manifest-bot",
+        name: "Starter Manifest Bot",
+        category: "design",
+        summary: "Supports localized starter prompts",
+        promptFile: "prompt.md",
+        skills: ["skills/starter.md"],
+        tools: [],
+        starterPrompts: ["Build landing page"],
+        locales: {
+          en: {
+            welcomeMessage: "Hi! Paste a brief to test a draft first.",
+            starterPrompts: ["EN starter 1", "EN starter 2"],
+          },
+          zhHk: {
+            welcomeMessage: "你好！可以先貼上內容試答一次。",
+            starterPrompts: ["繁中提問一", "繁中提問二"],
+          },
+        },
+        memory: { thread: true, longTerm: true, bundle: true },
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+        evalsFile: "evals.json",
+      }),
+      "utf8",
+    );
+    const validated = validateCommand({ dir });
+    expect(validated.valid).toBe(true);
+    expect(validated.manifest?.starterPrompts).toEqual(["Build landing page"]);
+    expect(validated.manifest?.locales?.en?.starterPrompts).toEqual([
+      "EN starter 1",
+      "EN starter 2",
+    ]);
+    expect(validated.manifest?.locales?.zhHk?.starterPrompts).toEqual(["繁中提問一", "繁中提問二"]);
+    expect(validated.manifest?.locales?.en?.welcomeMessage).toBe(
+      "Hi! Paste a brief to test a draft first.",
+    );
+    expect(validated.manifest?.locales?.zhHk?.welcomeMessage).toBe(
+      "你好！可以先貼上內容試答一次。",
+    );
+    const dryRun = await publishCommand({ dir, dryRun: true });
+    expect(dryRun.payloadPreview?.manifest.locales?.zhHk?.starterPrompts).toEqual([
+      "繁中提問一",
+      "繁中提問二",
+    ]);
+    expect(dryRun.payloadPreview?.manifest.locales?.zhHk?.welcomeMessage).toBe(
+      "你好！可以先貼上內容試答一次。",
+    );
+  });
+
+  it("validates look + PNG avatar, rejects SVG avatar, and uploads avatar on publishCommand", async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "prompt.md"), "You are Visual Studio.", "utf8");
+    writeFileSync(join(dir, "skills", "main.md"), "Design discipline.", "utf8");
+    writeFileSync(
+      join(dir, "evals.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [
+          {
+            id: "c1",
+            name: "Visual case",
+            skill: "skills/main.md",
+            input: "Design",
+            assert: { contains: ["Visual Studio"] },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    // SVG must be rejected during validate
+    writeFileSync(join(dir, "assets", "bad.svg"), "<svg></svg>", "utf8");
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        slug: "visual-studio",
+        roleId: "visual-studio",
+        name: "Visual Studio",
+        category: "design",
+        look: "designer",
+        avatar: "assets/bad.svg",
+        summary: "Supports look + avatar upload",
+        promptFile: "prompt.md",
+        skills: ["skills/main.md"],
+        tools: [],
+        memory: { thread: true, longTerm: true, bundle: true },
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+        evalsFile: "evals.json",
+      }),
+      "utf8",
+    );
+    const invalidRes = validateCommand({ dir });
+    expect(invalidRes.valid).toBe(false);
+    expect(invalidRes.errors.join("\n")).toContain("PNG, JPEG, or WebP");
+
+    // Valid PNG passes validate and uploads to /avatar on publish
+    writeFileSync(
+      join(dir, "assets", "logo.png"),
+      Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52,
+      ]),
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        slug: "visual-studio",
+        roleId: "visual-studio",
+        name: "Visual Studio",
+        category: "design",
+        look: "designer",
+        avatar: "assets/logo.png",
+        summary: "Supports look + avatar upload",
+        promptFile: "prompt.md",
+        skills: ["skills/main.md"],
+        tools: [],
+        memory: { thread: true, longTerm: true, bundle: true },
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+        evalsFile: "evals.json",
+      }),
+      "utf8",
+    );
+    const validRes = validateCommand({ dir });
+    expect(validRes.valid).toBe(true);
+    expect(validRes.manifest?.look).toBe("designer");
+    expect(validRes.filesChecked).toContain("assets/logo.png");
+
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push(url);
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(JSON.stringify({ ok: true, id: "spec_vis_1" }), { status: 201 });
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_vis_1/avatar")) {
+        expect(init?.method).toBe("POST");
+        expect(init?.body).toBeInstanceOf(FormData);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { avatarUrl: "/v2/marketplace/specialists/visual-studio/avatar" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_vis_1/submit")) {
+        return new Response(JSON.stringify({ ok: true, status: "pending_review" }), {
+          status: 200,
+        });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    };
+
+    const configDir = makeTempDir();
+    const published = await publishCommand({
+      dir,
+      configDir,
+      apiKey: ["aosk", "live", "avatarcli1234"].join("_"),
+      apiUrl: "https://api.example.test",
+      fetchImpl,
+      evaluator: async () => "Visual Studio verified.",
+    });
+    expect(published.specialistId).toBe("spec_vis_1");
+    expect(calls).toEqual([
+      "https://api.example.test/v2/partners/specialists",
+      "https://api.example.test/v2/partners/specialists/spec_vis_1/avatar",
+      "https://api.example.test/v2/partners/specialists/spec_vis_1/submit",
+    ]);
+  });
+
+  it("validates single-plan pricing.plans entries including per_hour and per_week and rejects >1 plans", () => {
+    const workspace = makeTempDir();
+    const baseManifest = initCommand({
+      slug: "single-plan-pro",
+      targetDir: join(workspace, "single-plan-pro"),
+      name: "Single Plan Pro",
+      category: "analytics",
+    }).manifest;
+
+    const valid = specialistManifestSchema.safeParse({
+      ...baseManifest,
+      pricing: {
+        mode: "per_hour",
+        priceCents: 1500,
+        currency: "HKD",
+        plans: [{ mode: "per_hour", priceCents: 1500, currency: "HKD", isDefault: true }],
+      },
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) {
+      expect(valid.data.pricing.plans).toHaveLength(1);
+    }
+
+    const validWeek = specialistManifestSchema.safeParse({
+      ...baseManifest,
+      pricing: {
+        mode: "per_week",
+        priceCents: 4800,
+        currency: "HKD",
+        plans: [{ mode: "per_week", priceCents: 4800, currency: "HKD", isDefault: true }],
+      },
+    });
+    expect(validWeek.success).toBe(true);
+
+    const tooMany = specialistManifestSchema.safeParse({
+      ...baseManifest,
+      pricing: {
+        mode: "tokens_only",
+        priceCents: 0,
+        currency: "HKD",
+        plans: [
+          { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+          { mode: "per_hour", priceCents: 1500, currency: "HKD" },
+        ],
+      },
+    });
+    expect(tooMany.success).toBe(false);
+  });
+
+  it("validates and includes uncapped templates[] in deterministic publish bundle", async () => {
+    const specialistDir = makeTempDir("aos-tpl-specialist-");
+    const base = initCommand({
+      slug: "tpl-studio",
+      targetDir: specialistDir,
+      name: "Template Studio",
+      category: "design",
+    });
+    mkdirSync(join(specialistDir, "templates"), { recursive: true });
+    const htmlContent = `<!doctype html><html><title>Moodboard Kit</title><body>${"Z".repeat(4_000)}</body></html>`;
+    writeFileSync(join(specialistDir, "templates/moodboard.html"), htmlContent, "utf8");
+
+    const nextManifest = {
+      ...base.manifest,
+      templates: ["templates/moodboard.html"],
+      capabilities: { reminders: true },
+    };
+    writeFileSync(
+      join(specialistDir, MANIFEST_FILENAME),
+      `${JSON.stringify(nextManifest, null, 2)}\n`,
+      "utf8",
+    );
+
+    const validation = validateCommand({ dir: specialistDir });
+    expect(validation.valid).toBe(true);
+    expect(validation.filesChecked).toContain("templates/moodboard.html");
+
+    const bundleResult = buildSpecialistBundle(specialistDir, {
+      passed: true,
+      passRate: 1,
+      threshold: 0.9,
+      total: 1,
+      passedCount: 1,
+      failedCount: 0,
+      results: [],
+    });
+    expect(bundleResult.bundle.files.some((f) => f.path === "templates/moodboard.html")).toBe(true);
+    expect(bundleResult.bundle.manifest.capabilities?.reminders).toBe(true);
+  });
+
+  it("runs live LLM evals via --live --judge, preserves extended evals.json assertions, and enforces auth & threshold", async () => {
+    const specialistDir = makeTempDir("aos-live-eval-cli-");
+    const configDir = makeTempDir("aos-live-eval-cfg-");
+    initCommand({
+      slug: "live-cli-bot",
+      targetDir: specialistDir,
+      name: "Live CLI Bot",
+      category: "business",
+    });
+
+    // Extended assertion fields parse cleanly inside evals.json
+    writeFileSync(
+      join(specialistDir, "evals.json"),
+      JSON.stringify(
+        {
+          passThreshold: 0.9,
+          cases: [
+            {
+              id: "live-1",
+              name: "Tool + Canvas + Rubric",
+              input: "Check pricing",
+              assert: {
+                contains: ["US$49"],
+                mustCallTools: ["extract_page"],
+                mustNotCallTools: ["create_schedule"],
+                mustRenderSurface: ["metrics"],
+                mustPublishCanvas: true,
+                rubric: "Verify cited price from extract_page.",
+              },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    // 1. Missing credentials -> AUTH_ERROR (5)
+    let authStdout = "";
+    let authStderr = "";
+    const noAuthExit = await runCli(["eval", "--dir", specialistDir, "--live", "--json"], {
+      configDir,
+      env: {},
+      io: { stdout: (s) => (authStdout += s), stderr: (s) => (authStderr += s) },
+    });
+    expect(noAuthExit).toBe(EXIT_CODES.AUTH_ERROR);
+    expect(authStdout + authStderr).toContain("Authentication required");
+
+    // 2. Live eval pass via mock fetch
+    await loginCommand({
+      apiKey: "aosk_live_eval_key_1234567890",
+      apiUrl: "https://api.example.test",
+      configDir,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ ok: true, data: { email: "dev@deepwork.ai" } }), {
+          status: 200,
+        })) as typeof fetch,
+    });
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialists: [
+                { id: "spec_live_cli_1", slug: "live-cli-bot", roleId: "live-cli-bot" },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_live_cli_1/eval")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        expect(parsed).toEqual({ mode: "live", useJudge: true });
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              eval: {
+                passed: true,
+                passRate: 1,
+                modelLabel: "Muse Ember 1.1",
+                totalTokensUsed: 620,
+              },
+              evalRun: {
+                modelLabel: "Muse Ember 1.1",
+                totalTokensUsed: 620,
+                judgeEnabled: true,
+                cases: [
+                  {
+                    id: "live-1",
+                    name: "Tool + Canvas + Rubric",
+                    passed: true,
+                    replyPreview: "Pro is US$49.",
+                    toolsCalled: [{ name: "extract_page", ok: true, latencyMs: 120 }],
+                    surfacesRendered: ["metrics"],
+                    canvasPublished: true,
+                    judgeScore: 5,
+                    judgeGrounded: true,
+                    judgeReason: "Grounded in tool output.",
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    let passStdout = "";
+    const passExit = await runCli(["eval", "--dir", specialistDir, "--live", "--judge"], {
+      configDir,
+      env: {},
+      fetchImpl: mockFetch,
+      io: { stdout: (s) => (passStdout += s), stderr: () => {} },
+    });
+    expect(passExit).toBe(EXIT_CODES.OK);
+    expect(passStdout).toContain("[LIVE LLM · Muse Ember 1.1 · 620 tok]");
+
+    // 3. Failing live eval -> EXIT_CODES.EVAL_FAILED (4)
+    const failFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { specialists: [{ id: "spec_live_cli_1", slug: "live-cli-bot" }] },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            evalRun: {
+              modelLabel: "Muse Ember 1.1",
+              totalTokensUsed: 200,
+              cases: [
+                {
+                  id: "live-1",
+                  name: "Tool + Canvas + Rubric",
+                  passed: false,
+                  note: 'Expected tool "extract_page" was not called.',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const failExit = await runCli(["eval", "--dir", specialistDir, "--live", "--json"], {
+      configDir,
+      env: {},
+      fetchImpl: failFetch,
+      io: { stdout: () => {}, stderr: () => {} },
+    });
+    expect(failExit).toBe(EXIT_CODES.EVAL_FAILED);
+  });
+
+  it("validates first-class canvas, imageReview, and capabilities.reminders manifest blocks", () => {
+    const dir = join(makeTempDir(), "calligraphy-master");
+    initCommand({ slug: "calligraphy-master", targetDir: dir });
+    const base = JSON.parse(readFileSync(join(dir, MANIFEST_FILENAME), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const parsed = specialistManifestSchema.parse({
+      ...base,
+      capabilities: {
+        interactiveCanvas: true,
+        reminders: true,
+      },
+      canvas: {
+        theme: "editorial",
+        defaultDisplay: "panel",
+        inlineMaxHeightPx: 420,
+        tokens: { accent: "#9a4d26", ink: "#181818" },
+      },
+      imageReview: {
+        enabled: true,
+        mode: "private",
+        workflow: "guided",
+        display: "panel",
+        locale: "zh-HK",
+        focusDetector: "dark-marks",
+        overlay: {
+          defaultGrid: "mi",
+          allowUserReference: true,
+        },
+        benchmarks: {
+          allowCustom: true,
+          promptHint: "Support any named calligrapher or reference rubrics",
+          presets: [
+            { id: "zhao", label: "趙孟頫", criteria: "結構平穩、轉折圓潤、牽絲映帶自然" },
+            { id: "yan", label: "顏真卿", criteria: "橫細豎粗、中宮寬博、蠶頭燕尾" },
+          ],
+        },
+        labels: {
+          eyebrow: "私密逐字批改",
+          observation: "筆畫觀察",
+          action: "單字練法",
+        },
+      },
+    });
+
+    expect(parsed.capabilities?.reminders).toBe(true);
+    expect(parsed.canvas?.theme).toBe("editorial");
+    expect(parsed.canvas?.inlineMaxHeightPx).toBe(420);
+    expect(parsed.imageReview?.focusDetector).toBe("dark-marks");
+    expect(parsed.imageReview?.workflow).toBe("guided");
+    expect(parsed.imageReview?.overlay?.defaultGrid).toBe("mi");
+    expect(parsed.imageReview?.benchmarks?.presets).toHaveLength(2);
+  });
+
+  it("requires an exact unique bundled skill for guided review", () => {
+    const dir = join(makeTempDir(), "required-review");
+    initCommand({ slug: "required-review", targetDir: dir });
+    const base = JSON.parse(readFileSync(join(dir, MANIFEST_FILENAME), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const manifest = {
+      ...base,
+      skills: ["skills/review.md"],
+      imageReview: { enabled: true, workflow: "guided", requiredSkill: "review" },
+    };
+    expect(specialistManifestSchema.parse(manifest).imageReview?.requiredSkill).toBe("review");
+    for (const invalid of [
+      { ...manifest, skills: ["other/review.md", "skills/review.md"] },
+      { ...manifest, skills: [] },
+      { ...manifest, imageReview: { enabled: true, requiredSkill: "review" } },
+      { ...manifest, imageReview: { enabled: true, workflow: "guided", requiredSkill: "" } },
+      { ...manifest, imageReview: { enabled: true, workflow: "guided", requiredSkill: "Review" } },
+    ])
+      expect(specialistManifestSchema.safeParse(invalid).success).toBe(false);
+
+    writeFileSync(join(dir, MANIFEST_FILENAME), JSON.stringify(manifest));
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    writeFileSync(join(dir, "skills/review.md"), "   ");
+    expect(validateCommand({ dir }).errors).toContain(
+      "The required image review skill must have content of at most 64000 characters.",
+    );
+    writeFileSync(join(dir, "skills/review.md"), "x".repeat(64_001));
+    expect(validateCommand({ dir }).errors).toContain(
+      "The required image review skill must have content of at most 64000 characters.",
+    );
+  });
+});
+
+describe("previewCommand and CLI preview subcommands", () => {
+  it("parses --expires durations and rejects invalid values", () => {
+    expect(parseExpiresHours(undefined)).toBeUndefined();
+    expect(parseExpiresHours("24h")).toBe(24);
+    expect(parseExpiresHours("7d")).toBe(168);
+    expect(parseExpiresHours("30d")).toBe(720);
+    expect(parseExpiresHours("48")).toBe(48);
+    expect(() => parseExpiresHours("0h")).toThrow(/between 1 and 720/);
+    expect(() => parseExpiresHours("31d")).toThrow(/between 1 and 720/);
+    expect(() => parseExpiresHours("abc")).toThrow(/Invalid --expires/);
+    expect(() => parseExpiresHours("")).toThrow(/positive duration/);
+  });
+
+  it("creates, lists, and revokes preview links via CLI using local manifest slug", async () => {
+    const dir = join(makeTempDir(), "preview-bot");
+    initCommand({ slug: "preview-bot", targetDir: dir });
+
+    const createdAt = Date.parse("2026-12-20T05:00:00Z");
+    const expiresAt = createdAt + 168 * 60 * 60 * 1000;
+    const sampleLink = {
+      id: "prvlink_abc123",
+      specialistId: "ps_preview_1",
+      label: "Client UAT",
+      tokenPrefix: "prv_secret",
+      expiresAt,
+      maxRedemptions: 5,
+      redemptionCount: 1,
+      revokedAt: null,
+      createdAt,
+      status: "active" as const,
+    };
+
+    const requests: Array<{
+      url: string;
+      method: string;
+      body?: unknown;
+      auth?: string | undefined;
+    }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ url, method, body, auth: headers.get("Authorization") ?? undefined });
+
+      if (method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              link: sampleLink,
+              previewUrl: "https://chat.agenticos.hk/r/preview-bot?preview=prv_secret_full_token",
+              token: "prv_secret_full_token",
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "GET") {
+        return new Response(JSON.stringify({ ok: true, data: { links: [sampleLink] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ ok: true, data: { revoked: true, linkId: "prvlink_abc123" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const createJsonOut: string[] = [];
+    const createJsonCode = await runCli(
+      [
+        "preview",
+        "create",
+        "--dir",
+        dir,
+        "--label",
+        "Client UAT",
+        "--expires",
+        "7d",
+        "--max-testers",
+        "5",
+        "--api-key",
+        "aosk_test_key",
+        "--api-url",
+        "https://api.example.test",
+        "--json",
+      ],
+      {
+        fetchImpl,
+        io: { stdout: (c) => createJsonOut.push(c), stderr: () => {} },
+        env: {},
+      },
+    );
+    expect(createJsonCode).toBe(EXIT_CODES.OK);
+    const createParsed = JSON.parse(createJsonOut.join("")) as {
+      ok: boolean;
+      action: string;
+      slug: string;
+      token: string;
+      previewUrl: string;
+    };
+    expect(createParsed.ok).toBe(true);
+    expect(createParsed.action).toBe("create");
+    expect(createParsed.slug).toBe("preview-bot");
+    expect(createParsed.token).toBe("prv_secret_full_token");
+    expect(requests[0]).toMatchObject({
+      url: "https://api.example.test/v2/partners/specialists/preview-bot/preview-links",
+      method: "POST",
+      auth: "Bearer aosk_test_key",
+      body: { label: "Client UAT", expiresInHours: 168, maxRedemptions: 5 },
+    });
+
+    const createTextOut: string[] = [];
+    const createTextCode = await runCli(
+      [
+        "preview",
+        "--dir",
+        dir,
+        "--api-key",
+        "aosk_test_key",
+        "--api-url",
+        "https://api.example.test",
+      ],
+      {
+        fetchImpl,
+        io: { stdout: (c) => createTextOut.push(c), stderr: () => {} },
+        env: {},
+      },
+    );
+    expect(createTextCode).toBe(EXIT_CODES.OK);
+    expect(createTextOut.join("")).toContain("Draft preview link created for preview-bot");
+    expect(createTextOut.join("")).toContain("shown only once");
+
+    const listRes = await previewCommand({
+      action: "list",
+      slug: "preview-bot",
+      apiKey: "aosk_test_key",
+      apiUrl: "https://api.example.test",
+      fetchImpl,
+    });
+    expect(listRes.action).toBe("list");
+    expect(listRes.formatted).toContain("prvlink_abc123 [active] prv_secret...");
+    expect(listRes.formatted).toContain("1/5 used");
+
+    const revokeOut: string[] = [];
+    const revokeCode = await runCli(
+      [
+        "preview",
+        "revoke",
+        "prvlink_abc123",
+        "--slug",
+        "preview-bot",
+        "--api-key",
+        "aosk_test_key",
+        "--api-url",
+        "https://api.example.test",
+      ],
+      {
+        fetchImpl,
+        io: { stdout: (c) => revokeOut.push(c), stderr: () => {} },
+        env: {},
+      },
+    );
+    expect(revokeCode).toBe(EXIT_CODES.OK);
+    expect(revokeOut.join("")).toContain("Revoked preview link prvlink_abc123 for preview-bot.");
+    expect(requests.at(-1)?.method).toBe("DELETE");
+    expect(requests.at(-1)?.url).toBe(
+      "https://api.example.test/v2/partners/specialists/preview-bot/preview-links/prvlink_abc123",
+    );
+
+    const badExpiresCode = await runCli(
+      ["preview", "--slug", "preview-bot", "--expires", "99d", "--api-key", "aosk_test_key"],
+      {
+        fetchImpl,
+        io: { stdout: () => {}, stderr: () => {} },
+        env: {},
+      },
+    );
+    expect(badExpiresCode).toBe(EXIT_CODES.USAGE_ERROR);
   });
 });

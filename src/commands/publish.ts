@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { DEFAULT_API_URL, readCredentials, type ConfigLocationOptions } from "../config.js";
 import { CliError, EXIT_CODES } from "../errors.js";
-import type { SpecialistManifest } from "../manifest.js";
+import {
+  detectRasterAvatar,
+  locateManifest,
+  readContainedBinaryFile,
+  type SpecialistManifest,
+} from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
 import { loadSpecialistBundle } from "../specialist-runtime.js";
 import { evalCommand, type EvalCommandResult, type EvalEvaluator } from "./eval.js";
@@ -132,10 +137,23 @@ export function buildSpecialistBundle(
   }
 
   const loaded = loadSpecialistBundle(dir);
+  const required = loaded.manifest.imageReview?.requiredSkill;
+  if (required !== undefined) {
+    const skill = loaded.skills.find(
+      (item) => (item.path.split("/").pop() ?? "").replace(/\.md$/i, "") === required,
+    );
+    if (!skill?.content.trim() || skill.content.trim().length > 64_000) {
+      throw new CliError(
+        EXIT_CODES.VALIDATION_ERROR,
+        "The required image review skill must have content of at most 64000 characters.",
+      );
+    }
+  }
   const rawEntries: Array<{ path: string; content: string }> = [
     { path: loaded.manifest.promptFile, content: loaded.promptContent },
     ...loaded.skills.map((skill) => ({ path: skill.path, content: skill.content })),
     ...loaded.knowledge.map((kb) => ({ path: kb.path, content: kb.content })),
+    ...loaded.templates.map((tpl) => ({ path: tpl.path, content: tpl.content })),
     { path: loaded.manifest.evalsFile, content: loaded.evalsContent },
   ];
 
@@ -283,6 +301,43 @@ export async function publishCommand(
     created.slug ??
     created.data?.specialist?.slug ??
     bundle.manifest.slug;
+
+  if (bundle.manifest.avatar) {
+    const { rootDir } = locateManifest(options.dir);
+    const avatarBytes = readContainedBinaryFile(rootDir, bundle.manifest.avatar, "avatar");
+    const verified = detectRasterAvatar(avatarBytes);
+    if (!verified) {
+      throw new CliError(
+        EXIT_CODES.VALIDATION_ERROR,
+        `Avatar "${bundle.manifest.avatar}" is not a verified PNG, JPEG, or WebP image.`,
+      );
+    }
+    const avatarFilename = bundle.manifest.avatar.split("/").pop() || `avatar.${verified.ext}`;
+    const avatarForm = new FormData();
+    avatarForm.set(
+      "file",
+      new Blob([Uint8Array.from(avatarBytes)], { type: verified.contentType }),
+      avatarFilename,
+    );
+    const avatarRes = await fetchFn(
+      `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/avatar`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: avatarForm,
+      },
+    );
+    if (!avatarRes.ok) {
+      const exitCode =
+        avatarRes.status === 401 || avatarRes.status === 403
+          ? EXIT_CODES.AUTH_ERROR
+          : EXIT_CODES.RUNTIME_ERROR;
+      throw new CliError(exitCode, `Specialist avatar upload failed (HTTP ${avatarRes.status})`);
+    }
+  }
+
   const previewUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(bundle.manifest.roleId)}`;
 
   if (options.draft) {

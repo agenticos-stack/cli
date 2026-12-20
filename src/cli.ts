@@ -10,6 +10,7 @@ import { earningsCommand } from "./commands/earnings.js";
 import { testCommand } from "./commands/test.js";
 import { pullCommand } from "./commands/pull.js";
 import { trainCommand } from "./commands/train.js";
+import { parseExpiresHours, previewCommand, type PreviewAction } from "./commands/preview.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -36,7 +37,10 @@ const VALUE_FLAGS = new Set([
   "dir",
   "email",
   "endpoint",
+  "expires",
   "host",
+  "label",
+  "max-testers",
   "mcp-url",
   "name",
   "otp",
@@ -53,6 +57,8 @@ const BOOLEAN_FLAGS = new Set([
   "force",
   "help",
   "json",
+  "judge",
+  "live",
   "no-browser",
   "verify",
   "version",
@@ -165,6 +171,7 @@ export function cliHelpText(): string {
     "  pull <slug>            Download an existing specialist (Draft if present) into local files",
     '  train "<feedback>"     Send natural-language feedback to Specialist Trainer (--apply to write)',
     "  test <prompt>          Run a live pre-publish test turn via MCP (--draft for unpublished draft)",
+    "  preview [create|list|revoke]  Create, list, or revoke draft preview links for testers",
     "  earnings               Query GET /v2/partners/payouts and display 80/20 payout summary",
     "",
     "Global Options:",
@@ -347,6 +354,12 @@ export async function runCli(
           dir: stringFlag(parsed.flags, "dir"),
           threshold: parseNumberFlag(parsed.flags, "threshold"),
           endpoint: stringFlag(parsed.flags, "endpoint"),
+          live: boolFlag(parsed.flags, "live"),
+          judge: boolFlag(parsed.flags, "judge"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key"),
+          configDir: options.configDir,
+          env,
           fetchImpl,
         });
         if (!result.passed) {
@@ -359,8 +372,12 @@ export async function runCli(
         if (parsed.json) {
           writeJson({ ok: true, command, ...result });
         } else {
+          const liveNote =
+            result.mode === "live"
+              ? ` [LIVE LLM${result.modelLabel ? ` · ${result.modelLabel}` : ""}${result.totalTokensUsed !== undefined ? ` · ${result.totalTokensUsed} tok` : ""}]`
+              : "";
           io.stdout(
-            `Eval passed: ${result.passedCount}/${result.total} (${(result.passRate * 100).toFixed(1)}% >= ${(result.threshold * 100).toFixed(1)}%)\n`,
+            `Eval passed${liveNote}: ${result.passedCount}/${result.total} (${(result.passRate * 100).toFixed(1)}% >= ${(result.threshold * 100).toFixed(1)}%)\n`,
           );
         }
         return EXIT_CODES.OK;
@@ -550,6 +567,86 @@ export async function runCli(
             `Preview URL: ${result.previewUrl}`,
           ];
           io.stdout(`${result.text}\n\n---\n${metaParts.join(" | ")}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "preview": {
+        const rawSub = parsed.positionals[0]?.trim().toLowerCase();
+        let action: PreviewAction = "create";
+        let linkId: string | undefined;
+        if (rawSub === undefined || rawSub === "create") {
+          action = "create";
+        } else if (rawSub === "list") {
+          action = "list";
+        } else if (rawSub === "revoke") {
+          action = "revoke";
+          linkId = parsed.positionals[1];
+        } else {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            `Unknown preview subcommand: ${rawSub}. Use create, list, or revoke.`,
+          );
+        }
+        const expiresInHours = parseExpiresHours(stringFlag(parsed.flags, "expires"));
+        const maxRedemptions = parseNumberFlag(parsed.flags, "max-testers");
+        if (
+          maxRedemptions !== undefined &&
+          (!Number.isInteger(maxRedemptions) || maxRedemptions < 1 || maxRedemptions > 100)
+        ) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Flag --max-testers must be an integer between 1 and 100.",
+          );
+        }
+        const result = await previewCommand({
+          action,
+          dir: stringFlag(parsed.flags, "dir"),
+          slug: stringFlag(parsed.flags, "slug"),
+          linkId,
+          label: stringFlag(parsed.flags, "label"),
+          expiresInHours,
+          maxRedemptions,
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          if (result.action === "create") {
+            writeJson({
+              ok: true,
+              command,
+              action: result.action,
+              slug: result.slug,
+              apiUrl: result.apiUrl,
+              link: result.link,
+              previewUrl: result.previewUrl,
+              token: result.token,
+            });
+          } else if (result.action === "list") {
+            writeJson({
+              ok: true,
+              command,
+              action: result.action,
+              slug: result.slug,
+              apiUrl: result.apiUrl,
+              links: result.links,
+            });
+          } else {
+            writeJson({
+              ok: true,
+              command,
+              action: result.action,
+              slug: result.slug,
+              apiUrl: result.apiUrl,
+              revoked: result.revoked,
+              linkId: result.linkId,
+            });
+          }
+        } else {
+          io.stdout(`${result.formatted}\n`);
         }
         return EXIT_CODES.OK;
       }

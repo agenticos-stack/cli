@@ -46,7 +46,10 @@ agenticos publish
 # 7. Pull an existing specialist (including unpublished draft if present)
 agenticos pull hk-grant-advisor
 
-# 8. Check your 80/20 hire-fee payout summary
+# 8. Share a revocable draft preview link with external testers
+agenticos preview create --label "Client UAT" --expires 7d --max-testers 5
+
+# 9. Check your 80/20 hire-fee payout summary
 agenticos earnings
 ```
 
@@ -296,6 +299,36 @@ agenticos test "Walk me through the updated TVP checklist" --draft
 - `--thread <threadId>` — Continue an existing conversation thread
 - `--draft` — Target the unpublished Draft revision and return a `?draft=1` preview URL
 - `--mcp-url <url>` — Override MCP endpoint (defaults to `https://mcp.agenticos.hk/specialists`)
+- `--api-url <url>` — Override Partner API base URL
+- `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
+
+---
+
+### `agenticos preview [create|list|revoke]`
+
+Create, list, or revoke expiring, revocable draft preview links (`https://chat.agenticos.hk/r/<slug>?preview=prv_...`) so external testers can try unpublished drafts or unpublished draft updates without accessing Partner Studio or specialist source files.
+
+```bash
+# Create a preview link for the current specialist directory (token shown once)
+agenticos preview create --label "Client UAT" --expires 7d --max-testers 5
+
+# Create using an explicit slug and JSON output
+agenticos preview --slug hk-grant-advisor --expires 24h --json
+
+# List active, expired, and revoked preview links (never returns raw tokens)
+agenticos preview list --slug hk-grant-advisor
+
+# Revoke a preview link immediately (cuts off existing testers)
+agenticos preview revoke prvlink_... --slug hk-grant-advisor
+```
+
+**Options:**
+
+- `--dir <path>` — Path to specialist directory containing `specialist.json` (defaults to current working directory)
+- `--slug <slug>` — Explicit specialist slug (overrides `--dir` manifest lookup)
+- `--label <text>` — Optional human-readable label (up to 80 chars, `create` only)
+- `--expires <duration>` — Link lifetime such as `24h`, `7d`, `30d`, or integer hours `1`–`720` (default: `7d`, `create` only)
+- `--max-testers <n>` — Optional tester cap from `1` to `100` (`create` only)
 - `--api-url <url>` — Override Partner API base URL
 - `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
 

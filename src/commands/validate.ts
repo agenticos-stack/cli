@@ -1,7 +1,10 @@
 import {
   MANIFEST_FILENAME,
+  SPECIALIST_AVATAR_MAX_BYTES,
+  detectRasterAvatar,
   formatZodError,
   loadManifest,
+  readContainedBinaryFile,
   readContainedRegularFile,
   type SpecialistManifest,
 } from "../manifest.js";
@@ -65,6 +68,15 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   for (const skillPath of loaded.manifest.skills) {
     const skillContent = tryReadContainedFile(loaded.rootDir, skillPath, "skill", errors);
     if (skillContent !== null) {
+      if (
+        (skillPath.split("/").pop() ?? "").replace(/\.md$/i, "") ===
+          loaded.manifest.imageReview?.requiredSkill &&
+        (!skillContent.trim() || skillContent.trim().length > 64_000)
+      ) {
+        errors.push(
+          "The required image review skill must have content of at most 64000 characters.",
+        );
+      }
       filesChecked.push(skillPath);
       filesToScan.push({ file: skillPath, content: skillContent });
     }
@@ -75,6 +87,33 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     if (kbContent !== null) {
       filesChecked.push(kbPath);
       filesToScan.push({ file: kbPath, content: kbContent });
+    }
+  }
+
+  for (const tplPath of loaded.manifest.templates ?? []) {
+    const tplContent = tryReadContainedFile(loaded.rootDir, tplPath, "template", errors);
+    if (tplContent !== null) {
+      filesChecked.push(tplPath);
+      filesToScan.push({ file: tplPath, content: tplContent });
+    }
+  }
+
+  if (loaded.manifest.avatar) {
+    try {
+      const avatarBytes = readContainedBinaryFile(loaded.rootDir, loaded.manifest.avatar, "avatar");
+      if (avatarBytes.byteLength === 0 || avatarBytes.byteLength > SPECIALIST_AVATAR_MAX_BYTES) {
+        errors.push(
+          `Avatar "${loaded.manifest.avatar}" must be between 1 byte and ${SPECIALIST_AVATAR_MAX_BYTES} bytes.`,
+        );
+      } else if (!detectRasterAvatar(avatarBytes)) {
+        errors.push(
+          `Avatar "${loaded.manifest.avatar}" must be a valid PNG, JPEG, or WebP image (SVG is rejected).`,
+        );
+      } else {
+        filesChecked.push(loaded.manifest.avatar);
+      }
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
     }
   }
 

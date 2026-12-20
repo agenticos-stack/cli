@@ -16,6 +16,7 @@ export type LoadedSpecialistBundle = {
   promptContent: string;
   skills: LoadedSkillFile[];
   knowledge: LoadedSkillFile[];
+  templates: LoadedSkillFile[];
   evalsContent: string;
 };
 
@@ -49,6 +50,14 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
       content,
     };
   });
+  const templates = (loaded.manifest.templates ?? []).map((tplPath) => {
+    const content = readContainedRegularFile(loaded.rootDir, tplPath, "template");
+    return {
+      path: tplPath,
+      title: extractMarkdownTitle(content, tplPath),
+      content,
+    };
+  });
   const evalsContent = readContainedRegularFile(
     loaded.rootDir,
     loaded.manifest.evalsFile,
@@ -63,6 +72,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     promptContent,
     skills,
     knowledge,
+    templates,
     evalsContent,
   };
 }
