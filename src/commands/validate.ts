@@ -41,10 +41,107 @@ function tryReadContainedFile(
   }
 }
 
+export const MAX_BUNDLE_UPLOAD_BYTES = 500 * 1024;
+
+function isPrivateOrInternalHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (!bare) return true;
+  if (
+    bare === "localhost" ||
+    bare.endsWith(".localhost") ||
+    bare.endsWith(".local") ||
+    bare.endsWith(".internal") ||
+    bare.endsWith(".localdomain") ||
+    bare.endsWith(".lan") ||
+    bare.endsWith(".home") ||
+    bare.endsWith(".corp") ||
+    bare.endsWith(".intranet") ||
+    bare.endsWith(".private") ||
+    bare.endsWith(".arpa")
+  ) {
+    return true;
+  }
+  if (
+    bare === "::1" ||
+    bare === "::" ||
+    /^fe[89ab][0-9a-f]:/i.test(bare) ||
+    /^f[cd][0-9a-f]{2}:/i.test(bare)
+  ) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  if (!bare.includes(".") && !bare.includes(":")) return true;
+  return false;
+}
+
+function validateDeclaredToolEndpoints(manifest: SpecialistManifest, errors: string[]): void {
+  for (const tool of manifest.tools) {
+    if (typeof tool === "string") continue;
+    const transport = tool.transport ?? "http_get";
+    if (transport === "mcp") {
+      if (!tool.endpoint) {
+        errors.push(`MCP tool "${tool.name}" requires an explicit HTTPS endpoint.`);
+        continue;
+      }
+      if (/\{[a-zA-Z0-9_.-]+\}/.test(tool.endpoint)) {
+        errors.push(`MCP tool "${tool.name}" does not support templated URL placeholders.`);
+        continue;
+      }
+    } else {
+      if (tool.method && tool.method.toUpperCase() !== "GET") {
+        errors.push(
+          `Tool "${tool.name}" uses method "${tool.method}"; only read-only GET is supported for http_get tools.`,
+        );
+      }
+    }
+
+    if (tool.endpoint) {
+      const probeUrl = tool.endpoint.replace(/\{[a-zA-Z0-9_.-]+\}/g, "probe");
+      let parsed: URL;
+      try {
+        parsed = new URL(probeUrl);
+      } catch {
+        errors.push(`Tool "${tool.name}" has an invalid endpoint URL.`);
+        continue;
+      }
+      if (parsed.protocol !== "https:") {
+        errors.push(`Tool "${tool.name}" endpoint must use https:// (got ${parsed.protocol}).`);
+        continue;
+      }
+      if (parsed.username || parsed.password) {
+        errors.push(`Tool "${tool.name}" endpoint must not embed credentials.`);
+        continue;
+      }
+      if (isPrivateOrInternalHost(parsed.hostname)) {
+        errors.push(
+          `Tool "${tool.name}" endpoint host "${parsed.hostname}" is private or internal and blocked by SSRF policy.`,
+        );
+      }
+    }
+  }
+}
+
 /**
  * Validate `agenticos.specialist.json`, verify all referenced prompt/skill/eval files exist
  * as non-symlink regular files inside the root, validate `evalsFile` against `evalSuiteSchema`,
- * and run the half-transparent opacity and secret scanner across the bundle.
+ * validate tool endpoints against HTTPS/SSRF rules, check bundle size limits, and run the
+ * half-transparent opacity and secret scanner across the bundle.
  */
 export function validateCommand(options: ValidateCommandOptions = {}): ValidateCommandResult {
   const loaded = loadManifest(options.dir);
@@ -53,6 +150,8 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     { file: MANIFEST_FILENAME, content: loaded.rawText },
   ];
   const filesChecked = [MANIFEST_FILENAME];
+
+  validateDeclaredToolEndpoints(loaded.manifest, errors);
 
   const promptContent = tryReadContainedFile(
     loaded.rootDir,
@@ -98,6 +197,36 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     }
   }
 
+  const toolNames = new Set(
+    loaded.manifest.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)),
+  );
+  const seenFnNames = new Set<string>();
+  for (const fn of loaded.manifest.functions ?? []) {
+    if (seenFnNames.has(fn.name)) {
+      errors.push(`Duplicate function name "${fn.name}" in manifest.`);
+    } else if (toolNames.has(fn.name)) {
+      errors.push(`Function "${fn.name}" collides with a declared tool of the same name.`);
+    }
+    seenFnNames.add(fn.name);
+
+    const fnContent = tryReadContainedFile(loaded.rootDir, fn.entry, "function", errors);
+    if (fnContent !== null) {
+      const fnBytes = Buffer.byteLength(fnContent, "utf8");
+      if (fnBytes === 0 || fnBytes > 32_768) {
+        errors.push(
+          `Function "${fn.name}" (${fn.entry}) must be between 1 and 32768 bytes (got ${fnBytes}).`,
+        );
+      }
+      if (!/\bexport\s+(?:default\b|(?:async\s+)?function\s+run\b|const\s+run\b)/.test(fnContent)) {
+        errors.push(
+          `Function "${fn.name}" (${fn.entry}) must export a default function or named run(input) function.`,
+        );
+      }
+      filesChecked.push(fn.entry);
+      filesToScan.push({ file: fn.entry, content: fnContent });
+    }
+  }
+
   if (loaded.manifest.avatar) {
     try {
       const avatarBytes = readContainedBinaryFile(loaded.rootDir, loaded.manifest.avatar, "avatar");
@@ -138,6 +267,16 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       const detail = error instanceof Error ? error.message : String(error);
       errors.push(`Invalid JSON in evalsFile ${loaded.manifest.evalsFile}: ${detail}`);
     }
+  }
+
+  const totalTextBytes = filesToScan.reduce(
+    (sum, item) => sum + Buffer.byteLength(item.content, "utf8"),
+    0,
+  );
+  if (totalTextBytes > MAX_BUNDLE_UPLOAD_BYTES) {
+    errors.push(
+      `Total specialist bundle text size (${totalTextBytes} bytes) exceeds the ${MAX_BUNDLE_UPLOAD_BYTES} byte upload limit (API cap: 512 KiB).`,
+    );
   }
 
   const scan = scanFilesForSecurityIssues(filesToScan);

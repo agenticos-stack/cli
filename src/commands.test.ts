@@ -1264,6 +1264,14 @@ describe("partner-cli commands & end-to-end workflows", () => {
     manifest.preferredModel = "juice/juice-1";
     manifest.modelMode = "default";
     manifest.delegateModels = ["juice/juice-1"];
+    manifest.capabilities = {
+      interactiveCanvas: true,
+      actionCards: true,
+      webBrowsing: true,
+      fileReading: true,
+      mediaGeneration: true,
+      websitePublishing: true,
+    };
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
 
     const validation = validateCommand({ dir: specialistDir });
@@ -2233,5 +2241,796 @@ describe("previewCommand and CLI preview subcommands", () => {
       },
     );
     expect(badExpiresCode).toBe(EXIT_CODES.USAGE_ERROR);
+  });
+
+  it("parses the live GET /v2/partners/payouts envelope shape and renders Connect status", async () => {
+    const configDir = makeTempDir();
+    await loginCommand({
+      apiKey: ["aosk", "live", "earningslive123"].join("_"),
+      apiUrl: "https://api.example.test",
+      configDir,
+    });
+    const livePayload = {
+      ok: true,
+      data: {
+        summary: {
+          totalGrossCents: 3003,
+          totalPartnerShareCents: 2400,
+          totalPlatformFeeCents: 603,
+          pendingCents: 800,
+          availableCents: 1000,
+          paidCents: 600,
+          totalTokensConsumed: 12345,
+        },
+        connect: {
+          stripeConnected: true,
+          connectStatus: "active",
+          payoutsEnabled: true,
+          chargesEnabled: true,
+          detailsSubmitted: true,
+          stripeAccountId: "acct_123",
+        },
+        entries: [
+          {
+            id: "pay_1",
+            specialistId: "spec_abc",
+            status: "available",
+            grossCents: 1001,
+            partnerShareCents: 800,
+            platformFeeCents: 201,
+            currency: "HKD",
+            availableAt: 1735689600000,
+            paidAt: null,
+          },
+        ],
+      },
+    };
+    const res = await earningsCommand({
+      configDir,
+      fetchImpl: async () =>
+        new Response(JSON.stringify(livePayload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    expect(res.payouts.summary.grossRevenueCents).toBe(3003);
+    expect(res.payouts.summary.netPayoutCents).toBe(2400);
+    expect(res.payouts.summary.platformFeeCents).toBe(603);
+    expect(res.payouts.summary.pendingHoldCents).toBe(800);
+    expect(res.payouts.summary.availableCents).toBe(1000);
+    expect(res.payouts.summary.paidOutCents).toBe(600);
+    expect(res.payouts.summary.totalTokensConsumed).toBe(12345);
+    expect(res.formatted).toContain("HKD 30.03");
+    expect(res.formatted).toContain("HKD 24.00");
+    expect(res.formatted).toContain("active (payouts enabled)");
+    expect(res.formatted).toContain("pay_1: HKD 8.00 [available]");
+  });
+
+  it("supports OTP login issuing a scoped aosk_ API key and forwards --label", async () => {
+    const configDir = makeTempDir();
+    let verifyBody: Record<string, unknown> | null = null;
+    const stdout: string[] = [];
+    const code = await runCli(
+      [
+        "login",
+        "--email",
+        "partner@example.test",
+        "--otp",
+        "654321",
+        "--label",
+        "CI Runner",
+        "--api-url",
+        "https://api.example.test",
+      ],
+      {
+        configDir,
+        env: {},
+        io: { stdout: (c) => stdout.push(c), stderr: () => {} },
+        fetchImpl: async (input, init) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.endsWith("/v2/partners/auth/otp/verify")) {
+            verifyBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                apiKey: ["aosk", "live", "otpminted987654"].join("_"),
+                partnerId: "usr_otp_1",
+                email: "partner@example.test",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("Not found", { status: 404 });
+        },
+      },
+    );
+    expect(code).toBe(EXIT_CODES.OK);
+    expect(verifyBody).toMatchObject({
+      email: "partner@example.test",
+      code: "654321",
+      issueApiKey: true,
+      label: "CI Runner",
+    });
+    expect(stdout.join("")).toContain("Authenticated (otp)");
+  });
+
+  it("validates tool SSRF rules, non-GET http_get rejection, templated MCP rejection, and bundle size cap", () => {
+    const root = makeTempDir();
+    const specDir = join(root, "ssrf-check");
+    initCommand({ slug: "ssrf-check", targetDir: specDir });
+    const manifestPath = join(specDir, "agenticos.specialist.json");
+    const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        ...baseManifest,
+        tools: [
+          {
+            name: "bad_post",
+            description: "Mutating tool",
+            endpoint: "https://shop.example.com/order",
+            transport: "http_get",
+            method: "POST",
+          },
+          {
+            name: "bad_private",
+            description: "Private IP",
+            endpoint: "https://127.0.0.1/secret",
+            transport: "http_get",
+          },
+          {
+            name: "bad_mcp_tpl",
+            description: "Templated MCP",
+            endpoint: "https://mcp.example.com/{tenant}",
+            transport: "mcp",
+          },
+        ],
+      }),
+    );
+    const badResult = validateCommand({ dir: specDir });
+    expect(badResult.valid).toBe(false);
+    expect(badResult.errors.some((e) => e.includes("read-only GET"))).toBe(true);
+    expect(badResult.errors.some((e) => e.includes("private or internal"))).toBe(true);
+    expect(badResult.errors.some((e) => e.includes("templated URL placeholders"))).toBe(true);
+
+    // Oversized bundle rejected locally before hitting 512 KiB API cap
+    writeFileSync(manifestPath, JSON.stringify(baseManifest));
+    writeFileSync(join(specDir, "prompts/system.md"), `# Oversized\n${"x".repeat(520 * 1024)}\n`);
+    const bigResult = validateCommand({ dir: specDir });
+    expect(bigResult.valid).toBe(false);
+    expect(bigResult.errors.some((e) => e.includes("upload limit"))).toBe(true);
+  });
+
+  it("warns on skipped live-only eval assertions, supports publish --live --judge and avatar ?draft=1, and preserves passThreshold on train --apply", async () => {
+    const root = makeTempDir();
+    const specDir = join(root, "live-flags");
+    const configDir = makeTempDir();
+    initCommand({ slug: "live-flags", targetDir: specDir });
+
+    // Minimal valid 1x1 PNG bytes
+    const pngBytes = Buffer.from(
+      "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+      "hex",
+    );
+    writeFileSync(join(specDir, "avatar.png"), pngBytes);
+    const manifestPath = join(specDir, "agenticos.specialist.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, avatar: "avatar.png" }));
+    writeFileSync(
+      join(specDir, "evals/smoke.json"),
+      JSON.stringify({
+        passThreshold: 0.75,
+        cases: [
+          {
+            id: "c1",
+            input: "Check tools",
+            assert: {
+              contains: ["Live Flags"],
+              mustCallTools: ["lookup"],
+              mustPublishCanvas: true,
+              rubric: "Accurate summary",
+            },
+          },
+        ],
+      }),
+    );
+
+    const stderr: string[] = [];
+    const evalCode = await runCli(["eval", "--dir", specDir], {
+      configDir,
+      env: {},
+      io: { stdout: () => {}, stderr: (c) => stderr.push(c) },
+    });
+    expect(evalCode).toBe(EXIT_CODES.OK);
+    expect(stderr.join("")).toContain("mustCallTools");
+    expect(stderr.join("")).toContain("mustPublishCanvas");
+    expect(stderr.join("")).toContain("rubric");
+
+    // Draft publish sends ?draft=1 on avatar upload
+    const seenUrls: string[] = [];
+    let evalBodySent: unknown = null;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seenUrls.push(url);
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(
+          JSON.stringify({
+            id: "spec_live1",
+            data: { specialist: { id: "spec_live1", evalPassed: true } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/avatar")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith("/eval")) {
+        evalBodySent = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ ok: true, data: { eval: { passed: true } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/submit")) {
+        return new Response(JSON.stringify({ id: "spec_live1", status: "pending_review" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const draftRes = await publishCommand({
+      dir: specDir,
+      draft: true,
+      apiKey: ["aosk", "live", "pubdraftkey1234"].join("_"),
+      apiUrl: "https://api.example.test",
+      fetchImpl: mockFetch,
+    });
+    expect(draftRes.previewUrl).toBe("https://chat.agenticos.hk/r/live-flags");
+    expect(seenUrls.some((u) => u.endsWith("/specialists/spec_live1/avatar?draft=1"))).toBe(true);
+
+    // Non-draft publish with --live --judge forces live eval even when evalPassed was true
+    const pubCode = await runCli(
+      [
+        "publish",
+        "--dir",
+        specDir,
+        "--live",
+        "--judge",
+        "--api-key",
+        ["aosk", "live", "publivekey1234"].join("_"),
+        "--api-url",
+        "https://api.example.test",
+      ],
+      { fetchImpl: mockFetch, env: {}, io: { stdout: () => {}, stderr: () => {} } },
+    );
+    expect(pubCode).toBe(EXIT_CODES.OK);
+    expect(evalBodySent).toEqual({ mode: "live", useJudge: true });
+
+    // train --apply preserves passThreshold in evals/smoke.json
+    const trainCode = await runCli(
+      [
+        "train",
+        "Add TVP check",
+        "--dir",
+        specDir,
+        "--apply",
+        "--api-key",
+        ["aosk", "live", "trainkey12345"].join("_"),
+        "--api-url",
+        "https://api.example.test",
+      ],
+      {
+        env: {},
+        io: { stdout: () => {}, stderr: () => {} },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                reply: "Added TVP eval case.",
+                proposedPatch: {
+                  evalCases: [
+                    {
+                      id: "tvp-case",
+                      name: "TVP",
+                      prompt: "Check TVP eligibility",
+                      expectedIncludes: ["TVP"],
+                      summary: "Add TVP check",
+                    },
+                  ],
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      },
+    );
+    expect(trainCode).toBe(EXIT_CODES.OK);
+    const updatedEvals = JSON.parse(readFileSync(join(specDir, "evals/smoke.json"), "utf8")) as {
+      passThreshold?: number;
+      cases: Array<{ id: string }>;
+    };
+    expect(updatedEvals.passThreshold).toBe(0.75);
+    expect(updatedEvals.cases.map((c) => c.id)).toContain("tvp-case");
+  });
+
+  it("supports whoami, logout, list, status, discard-draft, delete, keys, probe, and test --model", async () => {
+    const configDir = makeTempDir();
+    const apiKey = ["aosk", "live", "managekey123456"].join("_");
+    await loginCommand({ apiKey, apiUrl: "https://api.example.test", configDir });
+
+    const requests: Array<{ method: string; url: string; body: unknown }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      requests.push({ method, url, body });
+
+      if (url.endsWith("/v2/partners/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            partnerId: "usr_p1",
+            email: "dev@example.hk",
+            name: "Dev",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialists: [
+                {
+                  id: "spec_42",
+                  slug: "demo-bot",
+                  roleId: "demo-bot",
+                  name: "Demo Bot",
+                  category: "operations",
+                  status: "listed",
+                  pricingMode: "free_hire",
+                  priceCents: 0,
+                  currency: "HKD",
+                  evalPassed: true,
+                  updatedAt: 1735689600000,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_42") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialist: {
+                id: "spec_42",
+                slug: "demo-bot",
+                roleId: "demo-bot",
+                name: "Demo Bot",
+                category: "operations",
+                summary: "Helps ops teams.",
+                status: "listed",
+                pricingMode: "free_hire",
+                priceCents: 0,
+                currency: "HKD",
+                bundleSha256: "abc123",
+                evalPassed: true,
+                evalSummary: { passedCases: 3, totalCases: 3 },
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/studio/specialists/demo-bot/discard-draft")) {
+        return new Response(
+          JSON.stringify({ ok: true, data: { id: "spec_42", slug: "demo-bot", status: "listed" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_42") && method === "DELETE") {
+        return new Response(JSON.stringify({ ok: true, data: { deleted: true, id: "spec_42" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v2/partners/keys") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              keys: [
+                {
+                  id: "key_1",
+                  keyPrefix: "aosk_live_ab",
+                  label: "Laptop",
+                  scopes: ["specialists.read"],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/keys") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              key: {
+                id: "key_2",
+                keyPrefix: "aosk_live_cd",
+                label: "CI",
+                scopes: ["specialists.run"],
+              },
+              secret: ["aosk", "live", "cdsecretkey12345"].join("_"),
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/keys/key_2") && method === "DELETE") {
+        return new Response(JSON.stringify({ ok: true, data: { revoked: true, id: "key_2" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v2/partners/studio/specialists/demo-bot/tools/test")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              ok: true,
+              statusCode: 200,
+              latencyMs: 42,
+              ssrfPassed: true,
+              resolvedUrl: "https://shop.example.hk/api",
+              previewBody: '{"items":[]}',
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/mcp/specialists")) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                status: "done",
+                role_id: "demo-bot",
+                text: "Model test ok",
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const run = async (args: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(args, {
+        configDir,
+        env: {},
+        fetchImpl,
+        io: { stdout: (c) => out.push(c), stderr: (c) => err.push(c) },
+      });
+      return { code, stdout: out.join(""), stderr: err.join("") };
+    };
+
+    const who = await run(["whoami"]);
+    expect(who.code).toBe(EXIT_CODES.OK);
+    expect(who.stdout).toContain("dev@example.hk");
+
+    const listed = await run(["list"]);
+    expect(listed.code).toBe(EXIT_CODES.OK);
+    expect(listed.stdout).toContain("demo-bot [listed]");
+
+    const st = await run(["status", "demo-bot"]);
+    expect(st.code).toBe(EXIT_CODES.OK);
+    expect(st.stdout).toContain("abc123");
+    expect(st.stdout).toContain("3/3 passed");
+
+    const disc = await run(["discard-draft", "demo-bot"]);
+    expect(disc.code).toBe(EXIT_CODES.OK);
+    expect(disc.stdout).toContain("Discarded unpublished draft");
+
+    const delRefused = await run(["delete", "demo-bot"]);
+    expect(delRefused.code).toBe(EXIT_CODES.USAGE_ERROR);
+
+    const delOk = await run(["delete", "demo-bot", "--force"]);
+    expect(delOk.code).toBe(EXIT_CODES.OK);
+    expect(delOk.stdout).toContain("Deleted specialist");
+
+    const kList = await run(["keys", "list"]);
+    expect(kList.code).toBe(EXIT_CODES.OK);
+    expect(kList.stdout).toContain("key_1");
+
+    const kCreate = await run(["keys", "create", "--label", "CI"]);
+    expect(kCreate.code).toBe(EXIT_CODES.OK);
+    expect(kCreate.stdout).toContain("Created API key");
+
+    const kRevoke = await run(["keys", "revoke", "key_2"]);
+    expect(kRevoke.code).toBe(EXIT_CODES.OK);
+    expect(kRevoke.stdout).toContain("Revoked API key key_2");
+
+    const probe = await run(["probe", "https://shop.example.hk/api", "--slug", "demo-bot"]);
+    expect(probe.code).toBe(EXIT_CODES.OK);
+    expect(probe.stdout).toContain("SSRF Guard:  passed");
+
+    const testModel = await run([
+      "test",
+      "Hi",
+      "--slug",
+      "demo-bot",
+      "--model",
+      "gemini-2.5-flash",
+    ]);
+    expect(testModel.code).toBe(EXIT_CODES.OK);
+    const mcpReq = requests.find((r) => r.url.endsWith("/mcp/specialists"));
+    expect(
+      (mcpReq?.body as { params?: { arguments?: { model?: string } } })?.params?.arguments?.model,
+    ).toBe("gemini-2.5-flash");
+
+    const outRes = await run(["logout"]);
+    expect(outRes.code).toBe(EXIT_CODES.OK);
+    expect(outRes.stdout).toContain("Logged out");
+    const afterLogout = await run(["whoami"]);
+    expect(afterLogout.code).toBe(EXIT_CODES.AUTH_ERROR);
+  });
+
+  it("supports init --template tool-api|canvas-report, --profile isolation, and eval --live --trace", async () => {
+    const root = makeTempDir();
+    const apiDir = join(root, "tool-api-bot");
+    const canvasDir = join(root, "canvas-bot");
+    const configDir = makeTempDir();
+
+    const initApi = initCommand({
+      slug: "tool-api-bot",
+      targetDir: apiDir,
+      template: "tool-api",
+    });
+    expect(initApi.manifest.tools).toHaveLength(1);
+    expect(validateCommand({ dir: apiDir }).valid).toBe(true);
+
+    const initCanvas = initCommand({
+      slug: "canvas-bot",
+      targetDir: canvasDir,
+      template: "canvas-report",
+    });
+    expect(initCanvas.filesCreated).toContain("templates/report.html");
+    expect(validateCommand({ dir: canvasDir }).valid).toBe(true);
+
+    // Profile isolation
+    await loginCommand({
+      apiKey: ["aosk", "live", "defaultkey12345"].join("_"),
+      apiUrl: "https://prod.example.test",
+      configDir,
+    });
+    await loginCommand({
+      apiKey: ["aosk", "live", "stagingkey12345"].join("_"),
+      apiUrl: "https://staging.example.test",
+      configDir,
+      profile: "staging",
+    });
+    expect(readCredentials({ configDir })?.apiUrl).toBe("https://prod.example.test");
+    expect(readCredentials({ configDir, profile: "staging" })?.apiUrl).toBe(
+      "https://staging.example.test",
+    );
+    expect(() => resolveCredentialsPath({ configDir, profile: "../evil" })).toThrow();
+
+    // eval --live --trace with staging profile
+    const stdout: string[] = [];
+    const evalCode = await runCli(
+      ["eval", "--dir", apiDir, "--live", "--trace", "--profile", "staging"],
+      {
+        configDir,
+        env: {},
+        io: { stdout: (c) => stdout.push(c), stderr: () => {} },
+        fetchImpl: async (input) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.endsWith("/v2/partners/specialists")) {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                data: {
+                  specialists: [{ id: "spec_t1", slug: "tool-api-bot", roleId: "tool-api-bot" }],
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/v2/partners/specialists/spec_t1/eval")) {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                data: {
+                  eval: {
+                    modelLabel: "gemini-2.5-flash",
+                    totalTokensUsed: 200,
+                    judgeEnabled: true,
+                  },
+                  evalRun: {
+                    modelLabel: "gemini-2.5-flash",
+                    totalTokensUsed: 200,
+                    judgeEnabled: true,
+                    cases: [
+                      {
+                        id: "tool-grounded-lookup",
+                        passed: true,
+                        replyPreview: "Verified item found.",
+                        toolsCalled: [
+                          { name: "search_items", ok: true, latencyMs: 12, summary: "mock ok" },
+                        ],
+                        surfacesRendered: ["table"],
+                        canvasPublished: false,
+                        judgeScore: 95,
+                        judgeGrounded: true,
+                        judgeReason: "Grounded in mock output.",
+                      },
+                    ],
+                  },
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("Not found", { status: 404 });
+        },
+      },
+    );
+    expect(evalCode).toBe(EXIT_CODES.OK);
+    const out = stdout.join("");
+    expect(out).toContain("[PASS] tool-grounded-lookup | judge=95 grounded=true");
+    expect(out).toContain("tool ok: search_items (12ms) — mock ok");
+    expect(out).toContain("surfaces: table");
+  });
+
+  it("scaffolds, validates, and packs --template function-tool bundles", () => {
+    const dir = makeTempDir();
+    const init = initCommand({
+      slug: "margin-helper",
+      targetDir: dir,
+      template: "function-tool",
+    });
+    expect(init.filesCreated).toContain("functions/calculate.js");
+    const validation = validateCommand({ dir });
+    expect(validation.valid).toBe(true);
+    expect(validation.filesChecked).toContain("functions/calculate.js");
+    const evalResult = {
+      slug: "margin-helper",
+      roleId: "margin-helper",
+      passed: true,
+      passRate: 1,
+      threshold: 0.9,
+      total: 1,
+      passedCount: 1,
+      failedCount: 0,
+      results: [],
+    };
+    const packed = buildSpecialistBundle(dir, evalResult);
+    expect(packed.bundle.files.some((f) => f.path === "functions/calculate.js")).toBe(true);
+  });
+
+  it("manages encrypted host-pinned secrets via agenticos secrets set/list/delete without leaking plaintext", async () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "secrets-spec", targetDir: dir });
+    const store = new Map<
+      string,
+      { name: string; pinnedHost: string; headerName: string; headerPrefix: string; last4: string }
+    >();
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (method === "PUT" && url.includes("/secrets/")) {
+        const name = url.split("/secrets/").pop()!;
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          value: string;
+          pinnedHost: string;
+          headerName?: string;
+          headerPrefix?: string;
+        };
+        const record = {
+          name,
+          pinnedHost: body.pinnedHost,
+          headerName: body.headerName ?? "Authorization",
+          headerPrefix: body.headerPrefix ?? "Bearer ",
+          last4: body.value.slice(-4),
+        };
+        store.set(name, record);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              created: true,
+              secret: { id: "psec_1", ...record, createdAt: 1, updatedAt: 1 },
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.endsWith("/secrets")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialistId: "spec_1",
+              slug: "secrets-spec",
+              secrets: [...store.values()].map((r) => ({
+                id: "psec_1",
+                ...r,
+                createdAt: 1,
+                updatedAt: 1,
+              })),
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "DELETE" && url.includes("/secrets/")) {
+        const name = url.split("/secrets/").pop()!;
+        store.delete(name);
+        return new Response(JSON.stringify({ ok: true, data: { deleted: true, name } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const plaintext = "secret_vendor_token_ZZ99";
+    const env = { AGENTICOS_API_KEY: "aosk_test_1234", VENDOR_TOK: plaintext };
+    const stdoutSet: string[] = [];
+    const setCode = await runCli(
+      [
+        "secrets",
+        "set",
+        "VENDOR_API_KEY",
+        "--host",
+        "api.vendor.example",
+        "--value-env",
+        "VENDOR_TOK",
+        "--dir",
+        dir,
+      ],
+      { io: { stdout: (s) => stdoutSet.push(s), stderr: () => {} }, env, fetchImpl: mockFetch },
+    );
+    expect(setCode).toBe(EXIT_CODES.OK);
+    expect(stdoutSet.join("")).toContain("****ZZ99");
+    expect(stdoutSet.join("")).not.toContain(plaintext);
+
+    const stdoutList: string[] = [];
+    const listCode = await runCli(["secrets", "list", "--dir", dir], {
+      io: { stdout: (s) => stdoutList.push(s), stderr: () => {} },
+      env,
+      fetchImpl: mockFetch,
+    });
+    expect(listCode).toBe(EXIT_CODES.OK);
+    expect(stdoutList.join("")).toContain("VENDOR_API_KEY");
+    expect(stdoutList.join("")).toContain("api.vendor.example");
+    expect(stdoutList.join("")).not.toContain(plaintext);
+
+    const stdoutDel: string[] = [];
+    const delCode = await runCli(["secrets", "delete", "VENDOR_API_KEY", "--dir", dir], {
+      io: { stdout: (s) => stdoutDel.push(s), stderr: () => {} },
+      env,
+      fetchImpl: mockFetch,
+    });
+    expect(delCode).toBe(EXIT_CODES.OK);
+    expect(stdoutDel.join("")).toContain("Deleted secret");
   });
 });

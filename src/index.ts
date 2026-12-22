@@ -9,12 +9,14 @@ export {
   safeRelativePathSchema,
   specialistManifestSchema,
   specialistCapabilitiesSchema,
+  specialistFunctionSchema,
   specialistMemorySchema,
   specialistPricingSchema,
   specialistToolSchema,
   type LoadedManifest,
   type PricingMode,
   type SpecialistCapabilities,
+  type SpecialistFunction,
   type SpecialistManifest,
   type SpecialistMemory,
   type SpecialistPricing,
@@ -36,6 +38,7 @@ export {
   readCredentials,
   resolveConfigDir,
   resolveCredentialsPath,
+  resolveProfileName,
   writeCredentials,
   type ConfigLocationOptions,
   type PartnerCredentials,
@@ -45,6 +48,7 @@ export {
   extractMarkdownTitle,
   generateLocalSpecialistReply,
   loadSpecialistBundle,
+  type LoadedFunctionFile,
   type LoadedSkillFile,
   type LoadedSpecialistBundle,
 } from "./specialist-runtime.js";
@@ -54,7 +58,13 @@ export {
   type LoginCommandOptions,
   type LoginCommandResult,
 } from "./commands/login.js";
-export { initCommand, type InitCommandOptions, type InitCommandResult } from "./commands/init.js";
+export {
+  INIT_TEMPLATES,
+  initCommand,
+  type InitCommandOptions,
+  type InitCommandResult,
+  type InitTemplate,
+} from "./commands/init.js";
 export {
   validateCommand,
   type ValidateCommandOptions,
@@ -65,6 +75,7 @@ export {
   evalCaseSchema,
   evalCommand,
   evalSuiteSchema,
+  evalToolMockSchema,
   type EvalAssertion,
   type EvalCase,
   type EvalCaseResult,
@@ -72,13 +83,25 @@ export {
   type EvalCommandResult,
   type EvalEvaluator,
   type EvalSuite,
+  type EvalToolMock,
 } from "./commands/eval.js";
 export {
   devCommand,
+  parseTunnelSpecs,
   startDevServer,
   type DevCommandOptions,
   type DevServerHandle,
+  type DevTurnTrace,
+  type ParsedTunnelConfig,
 } from "./commands/dev.js";
+export {
+  secretsCommand,
+  type SecretMetadataItem,
+  type SecretsAction,
+  type SecretsCommandOptions,
+  type SecretsCommandResult,
+} from "./commands/secrets.js";
+export { buildDevConsoleHtml } from "./commands/dev-console.js";
 export {
   buildSpecialistBundle,
   canonicalizeJson,
@@ -117,6 +140,51 @@ export {
   type PreviewCommandResult,
   type PreviewLinkItem,
 } from "./commands/preview.js";
+export {
+  whoamiCommand,
+  type WhoamiCommandOptions,
+  type WhoamiCommandResult,
+} from "./commands/whoami.js";
+export {
+  logoutCommand,
+  type LogoutCommandOptions,
+  type LogoutCommandResult,
+} from "./commands/logout.js";
+export {
+  listCommand,
+  type ListCommandOptions,
+  type ListCommandResult,
+  type SpecialistListItem,
+} from "./commands/list.js";
+export {
+  statusCommand,
+  type SpecialistStatusDetail,
+  type StatusCommandOptions,
+  type StatusCommandResult,
+} from "./commands/status.js";
+export {
+  discardDraftCommand,
+  type DiscardDraftCommandOptions,
+  type DiscardDraftCommandResult,
+} from "./commands/discard-draft.js";
+export {
+  deleteCommand,
+  type DeleteCommandOptions,
+  type DeleteCommandResult,
+} from "./commands/delete.js";
+export {
+  keysCommand,
+  type KeysAction,
+  type KeysCommandOptions,
+  type KeysCommandResult,
+  type PartnerKeyItem,
+} from "./commands/keys.js";
+export {
+  probeCommand,
+  type ProbeCommandOptions,
+  type ProbeCommandResult,
+  type ProbeResultData,
+} from "./commands/probe.js";
 export {
   CliError,
   EXIT_CODES,

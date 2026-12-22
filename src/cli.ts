@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
+import { readCredentials } from "./config.js";
 import { CliError, EXIT_CODES, type ExitCode } from "./errors.js";
 import { loginCommand } from "./commands/login.js";
-import { initCommand } from "./commands/init.js";
+import { INIT_TEMPLATES, initCommand, type InitTemplate } from "./commands/init.js";
 import { validateCommand } from "./commands/validate.js";
 import { evalCommand } from "./commands/eval.js";
 import { startDevServer } from "./commands/dev.js";
@@ -11,6 +12,15 @@ import { testCommand } from "./commands/test.js";
 import { pullCommand } from "./commands/pull.js";
 import { trainCommand } from "./commands/train.js";
 import { parseExpiresHours, previewCommand, type PreviewAction } from "./commands/preview.js";
+import { whoamiCommand } from "./commands/whoami.js";
+import { logoutCommand } from "./commands/logout.js";
+import { listCommand } from "./commands/list.js";
+import { statusCommand } from "./commands/status.js";
+import { discardDraftCommand } from "./commands/discard-draft.js";
+import { deleteCommand } from "./commands/delete.js";
+import { keysCommand, type KeysAction } from "./commands/keys.js";
+import { probeCommand } from "./commands/probe.js";
+import { secretsCommand, type SecretsAction } from "./commands/secrets.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -25,10 +35,13 @@ export type ParsedCliInvocation = {
   command: string | null;
   positionals: string[];
   flags: Record<string, string | boolean>;
+  multiFlags?: Record<string, string[]> | undefined;
   json: boolean;
   help: boolean;
   version: boolean;
 };
+
+const REPEATABLE_VALUE_FLAGS = new Set(["tunnel"]);
 
 const VALUE_FLAGS = new Set([
   "api-key",
@@ -38,20 +51,30 @@ const VALUE_FLAGS = new Set([
   "email",
   "endpoint",
   "expires",
+  "header",
   "host",
   "label",
   "max-testers",
   "mcp-url",
+  "model",
   "name",
   "otp",
   "port",
+  "prefix",
+  "profile",
   "slug",
+  "template",
   "thread",
   "threshold",
+  "transport",
+  "tunnel",
+  "value",
+  "value-env",
 ]);
 
 const BOOLEAN_FLAGS = new Set([
   "apply",
+  "cloud",
   "draft",
   "dry-run",
   "force",
@@ -60,6 +83,9 @@ const BOOLEAN_FLAGS = new Set([
   "judge",
   "live",
   "no-browser",
+  "no-watch",
+  "offline",
+  "trace",
   "verify",
   "version",
   "web",
@@ -79,6 +105,7 @@ function readCliVersion(): string {
 export function parseCliArgv(argv: readonly string[]): ParsedCliInvocation {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const multiFlags: Record<string, string[]> = {};
   let json = false;
   let help = false;
   let version = false;
@@ -129,13 +156,16 @@ export function parseCliArgv(argv: readonly string[]): ParsedCliInvocation {
       let value = inlineValue;
       if (value === undefined) {
         const next = argv[index + 1];
-        if (!next || next.startsWith("-")) {
+        if (next === undefined || (rawKey !== "prefix" && next.startsWith("-"))) {
           throw new CliError(EXIT_CODES.USAGE_ERROR, `Flag --${rawKey} requires a value`);
         }
         value = next;
         index += 1;
       }
       flags[rawKey] = value;
+      if (REPEATABLE_VALUE_FLAGS.has(rawKey)) {
+        (multiFlags[rawKey] ??= []).push(value);
+      }
       continue;
     }
 
@@ -147,6 +177,7 @@ export function parseCliArgv(argv: readonly string[]): ParsedCliInvocation {
     command,
     positionals: positionals.slice(1),
     flags,
+    ...(Object.keys(multiFlags).length > 0 ? { multiFlags } : {}),
     json,
     help,
     version,
@@ -163,18 +194,28 @@ export function cliHelpText(): string {
     "",
     "Commands:",
     "  login                  Authenticate via Browser OAuth (default), --api-key, or --email [--otp]",
-    "  init <slug>            Scaffold a starter specialist directory",
-    "  validate               Validate manifest, files, and opacity/secret security rules",
-    "  eval                   Execute specialist eval suite and enforce pass threshold",
-    "  dev                    Start local HTTP (/health, /chat) and Streamable HTTP MCP (/mcp) server",
-    "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run)",
+    "  whoami                 Verify stored credentials and display active partner identity",
+    "  logout                 Remove stored local Partner CLI credentials",
+    "  keys [list|create|revoke]  Manage scoped aosk_ Partner API keys",
+    "  init <slug>            Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool)",
+    "  validate               Validate manifest, files, functions, tool SSRF rules, bundle size, and security",
+    "  eval                   Execute specialist eval suite (--live [--judge] [--trace])",
+    "  dev                    Start Dev Console UI (/), hot-reload, /trace, /chat & MCP (/mcp) (--cloud/--offline, --tunnel)",
+    "  secrets [list|set|delete]  Manage encrypted host-pinned API secrets for a specialist",
+    "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run / --live [--judge])",
     "  pull <slug>            Download an existing specialist (Draft if present) into local files",
     '  train "<feedback>"     Send natural-language feedback to Specialist Trainer (--apply to write)',
-    "  test <prompt>          Run a live pre-publish test turn via MCP (--draft for unpublished draft)",
+    "  test <prompt>          Run a live pre-publish test turn via MCP (--draft, --model)",
+    "  probe <endpointUrl>    Probe an external http_get or mcp endpoint via the SSRF sandbox",
     "  preview [create|list|revoke]  Create, list, or revoke draft preview links for testers",
+    "  list                   List specialists owned by the authenticated partner account",
+    "  status [slug]          Inspect remote status, SHA-256 digest, pricing, and eval summary",
+    "  discard-draft [slug]   Discard unpublished draft changes for a specialist",
+    "  delete <slug> --force  Permanently delete an owned specialist",
     "  earnings               Query GET /v2/partners/payouts and display 80/20 payout summary",
     "",
     "Global Options:",
+    "  --profile <name>       Select credential profile (~/.agenticos/credentials.<name>.json)",
     "  --json                 Emit machine-readable JSON output",
     "  -h, --help             Show help",
     "  -v, --version          Show version",
@@ -260,6 +301,7 @@ export async function runCli(
   const command = parsed.command;
   const env = options.env ?? process.env;
   const configDir = options.configDir;
+  const profile = stringFlag(parsed.flags, "profile");
   const fetchImpl = options.fetchImpl;
 
   try {
@@ -281,6 +323,7 @@ export async function runCli(
           verify: boolFlag(parsed.flags, "verify"),
           web,
           noBrowser,
+          label: stringFlag(parsed.flags, "label"),
           onPrompt: (info) => {
             promptSink(
               [
@@ -293,6 +336,7 @@ export async function runCli(
             );
           },
           configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -313,11 +357,22 @@ export async function runCli(
         if (!slug) {
           throw new CliError(EXIT_CODES.USAGE_ERROR, "Usage: agenticos init <slug>");
         }
+        const rawTemplate = stringFlag(parsed.flags, "template")?.trim().toLowerCase();
+        if (
+          rawTemplate !== undefined &&
+          !(INIT_TEMPLATES as readonly string[]).includes(rawTemplate)
+        ) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            `Invalid --template "${rawTemplate}". Use ${INIT_TEMPLATES.join(", ")}.`,
+          );
+        }
         const result = initCommand({
           slug,
           targetDir: stringFlag(parsed.flags, "dir"),
           name: stringFlag(parsed.flags, "name"),
           category: stringFlag(parsed.flags, "category"),
+          template: rawTemplate as InitTemplate | undefined,
           force: boolFlag(parsed.flags, "force"),
         });
         if (parsed.json) {
@@ -359,6 +414,7 @@ export async function runCli(
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key"),
           configDir: options.configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -379,34 +435,93 @@ export async function runCli(
           io.stdout(
             `Eval passed${liveNote}: ${result.passedCount}/${result.total} (${(result.passRate * 100).toFixed(1)}% >= ${(result.threshold * 100).toFixed(1)}%)\n`,
           );
+          if (boolFlag(parsed.flags, "trace")) {
+            for (const c of result.results) {
+              const badge = c.passed ? "PASS" : "FAIL";
+              const judge =
+                c.judgeScore !== undefined
+                  ? ` | judge=${c.judgeScore}${c.judgeGrounded !== undefined ? ` grounded=${c.judgeGrounded}` : ""}`
+                  : "";
+              io.stdout(`  [${badge}] ${c.id}${judge}\n`);
+              for (const t of c.toolsCalled ?? []) {
+                io.stdout(
+                  `      tool ${t.ok ? "ok" : "err"}: ${t.name} (${t.latencyMs}ms)${t.summary ? ` — ${t.summary}` : ""}\n`,
+                );
+              }
+              if (c.surfacesRendered && c.surfacesRendered.length > 0) {
+                io.stdout(`      surfaces: ${c.surfacesRendered.join(", ")}\n`);
+              }
+              if (c.canvasPublished !== undefined) {
+                io.stdout(`      canvas: ${c.canvasPublished ? "published" : "none"}\n`);
+              }
+              if (c.judgeReason) {
+                io.stdout(`      judge reason: ${c.judgeReason}\n`);
+              }
+            }
+          }
+          if (result.skippedLiveAssertions && result.skippedLiveAssertions.length > 0) {
+            io.stderr(
+              `Warning: Local static eval skipped live-only assertion(s): ${result.skippedLiveAssertions.join(", ")}. Run "agenticos publish --draft && agenticos eval --live" to verify them.\n`,
+            );
+          }
         }
         return EXIT_CODES.OK;
       }
 
       case "dev": {
+        const offline = boolFlag(parsed.flags, "offline");
+        const explicitCloud = boolFlag(parsed.flags, "cloud");
+        const explicitKey = stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY;
+        const hasCreds = Boolean(
+          explicitKey?.trim() ||
+          (() => {
+            const c = readCredentials({ configDir, profile, env });
+            return c?.apiKey || c?.sessionToken;
+          })(),
+        );
+        const cloud = offline ? false : explicitCloud || hasCreds;
         const handle = await startDevServer({
           dir: stringFlag(parsed.flags, "dir"),
           host: stringFlag(parsed.flags, "host"),
           port: parseNumberFlag(parsed.flags, "port"),
+          cloud,
+          watch: !boolFlag(parsed.flags, "no-watch"),
+          model: stringFlag(parsed.flags, "model"),
+          tunnels: parsed.multiFlags?.tunnel,
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: explicitKey,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
         });
         if (parsed.json) {
           writeJson({
             ok: true,
             command,
+            mode: handle.mode,
+            tunnelsActive: handle.tunnelsActive,
             url: handle.url,
+            consoleUrl: handle.consoleUrl,
             healthUrl: handle.healthUrl,
             chatUrl: handle.chatUrl,
             mcpUrl: handle.mcpUrl,
+            traceUrl: handle.traceUrl,
+            eventsUrl: handle.eventsUrl,
             slug: handle.slug,
             roleId: handle.roleId,
           });
         } else {
           io.stdout(
             [
-              `AgenticOS local dev server running for "${handle.slug}" (${handle.roleId})`,
-              `  Health: ${handle.healthUrl}`,
-              `  Chat:   ${handle.chatUrl}`,
-              `  MCP:    ${handle.mcpUrl}`,
+              `AgenticOS dev server running for "${handle.slug}" (${handle.roleId}) [${handle.mode === "cloud" ? "CLOUD LLM" : "OFFLINE STUB"}]`,
+              `  Console: ${handle.consoleUrl}`,
+              `  Chat:    ${handle.chatUrl}`,
+              `  MCP:     ${handle.mcpUrl}`,
+              `  Trace:   ${handle.traceUrl}`,
+              `  Health:  ${handle.healthUrl}`,
+              `  Tunnel:  ${handle.tunnelsActive > 0 ? `${handle.tunnelsActive} tool(s) tunneled locally` : "none"}`,
+              `  Watch:   ${boolFlag(parsed.flags, "no-watch") ? "disabled" : "enabled (hot-reload)"}`,
             ].join("\n") + "\n",
           );
         }
@@ -428,10 +543,13 @@ export async function runCli(
           dir: stringFlag(parsed.flags, "dir"),
           dryRun: boolFlag(parsed.flags, "dry-run"),
           draft: boolFlag(parsed.flags, "draft"),
+          live: boolFlag(parsed.flags, "live"),
+          judge: boolFlag(parsed.flags, "judge"),
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           threshold: parseNumberFlag(parsed.flags, "threshold"),
           configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -468,6 +586,7 @@ export async function runCli(
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -497,6 +616,7 @@ export async function runCli(
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -546,11 +666,13 @@ export async function runCli(
           dir: stringFlag(parsed.flags, "dir"),
           slug: stringFlag(parsed.flags, "slug"),
           thread: stringFlag(parsed.flags, "thread"),
+          model: stringFlag(parsed.flags, "model"),
           draft: boolFlag(parsed.flags, "draft"),
           mcpUrl: stringFlag(parsed.flags, "mcp-url"),
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -567,6 +689,11 @@ export async function runCli(
             `Preview URL: ${result.previewUrl}`,
           ];
           io.stdout(`${result.text}\n\n---\n${metaParts.join(" | ")}\n`);
+          if (boolFlag(parsed.flags, "trace")) {
+            io.stdout(
+              `Trace: runId=${result.runId ?? "-"} | mcpUrl=${result.mcpUrl} | canvas=${result.canvasUrl ?? "none"}\n`,
+            );
+          }
         }
         return EXIT_CODES.OK;
       }
@@ -610,6 +737,7 @@ export async function runCli(
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           configDir,
+          profile,
           env,
           fetchImpl,
         });
@@ -651,11 +779,251 @@ export async function runCli(
         return EXIT_CODES.OK;
       }
 
+      case "whoami": {
+        const result = await whoamiCommand({
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "logout": {
+        const result = logoutCommand({ configDir, profile, env });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "list": {
+        const result = await listCommand({
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, apiUrl: result.apiUrl, specialists: result.specialists });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "status": {
+        const result = await statusCommand({
+          slug: parsed.positionals[0] ?? stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, apiUrl: result.apiUrl, specialist: result.specialist });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "discard-draft": {
+        const result = await discardDraftCommand({
+          slug: parsed.positionals[0] ?? stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "delete": {
+        const slug = parsed.positionals[0] ?? stringFlag(parsed.flags, "slug");
+        if (!slug) {
+          throw new CliError(EXIT_CODES.USAGE_ERROR, "Usage: agenticos delete <slug> --force");
+        }
+        const result = await deleteCommand({
+          slug,
+          force: boolFlag(parsed.flags, "force"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "keys": {
+        const rawSub = parsed.positionals[0]?.trim().toLowerCase();
+        let action: KeysAction = "list";
+        let keyId: string | undefined;
+        if (rawSub === undefined || rawSub === "list") {
+          action = "list";
+        } else if (rawSub === "create") {
+          action = "create";
+        } else if (rawSub === "revoke") {
+          action = "revoke";
+          keyId = parsed.positionals[1];
+        } else {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            `Unknown keys subcommand: ${rawSub}. Use list, create, or revoke.`,
+          );
+        }
+        const result = await keysCommand({
+          action,
+          label: stringFlag(parsed.flags, "label"),
+          keyId,
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "probe": {
+        const endpointUrl = parsed.positionals[0];
+        if (!endpointUrl) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Usage: agenticos probe <endpointUrl> [--slug <slug>] [--transport http_get|mcp] [--label <name>]",
+          );
+        }
+        const rawTransport = stringFlag(parsed.flags, "transport")?.trim().toLowerCase();
+        if (rawTransport !== undefined && rawTransport !== "http_get" && rawTransport !== "mcp") {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            `Invalid --transport "${rawTransport}". Expected "http_get" or "mcp".`,
+          );
+        }
+        const result = await probeCommand({
+          endpointUrl,
+          slug: stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          transport: rawTransport,
+          label: stringFlag(parsed.flags, "label"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({
+            ok: true,
+            command,
+            apiUrl: result.apiUrl,
+            slug: result.slug,
+            probe: result.probe,
+          });
+        } else {
+          io.stdout(`${result.formatted}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "secrets": {
+        const rawAction = (parsed.positionals[0] ?? "list").toLowerCase();
+        const actionMap: Record<string, SecretsAction> = {
+          list: "list",
+          ls: "list",
+          set: "set",
+          delete: "delete",
+          rm: "delete",
+        };
+        const action = actionMap[rawAction];
+        if (!action) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            `Unknown secrets subcommand "${rawAction}". Expected: list, set, or delete.`,
+          );
+        }
+        const secretName = stringFlag(parsed.flags, "name") ?? parsed.positionals[1];
+        const result = await secretsCommand({
+          action,
+          slug: stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          name: secretName,
+          value: stringFlag(parsed.flags, "value"),
+          valueEnv: stringFlag(parsed.flags, "value-env"),
+          host: stringFlag(parsed.flags, "host"),
+          header: stringFlag(parsed.flags, "header"),
+          prefix: stringFlag(parsed.flags, "prefix"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else if (result.action === "list") {
+          if (result.secrets.length === 0) {
+            io.stdout(`No secrets configured for "${result.slug}".\n`);
+          } else {
+            const lines = result.secrets.map(
+              (s) =>
+                `- ${s.name} (****${s.last4})  host=${s.pinnedHost}  header=${s.headerName}${s.headerPrefix ? ` [prefix="${s.headerPrefix}"]` : ""}`,
+            );
+            io.stdout(`Secrets for "${result.slug}":\n${lines.join("\n")}\n`);
+          }
+        } else if (result.action === "set") {
+          io.stdout(
+            `${result.created ? "Created" : "Updated"} secret "${result.secret.name}" (****${result.secret.last4}) pinned to ${result.secret.pinnedHost} via ${result.secret.headerName}\n`,
+          );
+        } else {
+          io.stdout(`Deleted secret "${result.name}" from "${result.slug}".\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
       case "earnings": {
         const result = await earningsCommand({
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           configDir,
+          profile,
           env,
           fetchImpl,
         });

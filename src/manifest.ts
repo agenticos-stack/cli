@@ -104,6 +104,23 @@ export const specialistToolSchema = z.union([
 ]);
 export type SpecialistTool = z.infer<typeof specialistToolSchema>;
 
+/** Sandboxed V8 isolate JS/MJS function declaration (zero network, zero bindings). */
+export const specialistFunctionSchema = z.strictObject({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/, "Function name must be alphanumeric, '_' or '-'"),
+  description: z.string().trim().min(1).max(300),
+  entry: safeRelativePathSchema.refine(
+    (value) => /^functions\/[a-zA-Z0-9._/-]+\.(?:js|mjs)$/.test(value),
+    "Function entry must be a .js or .mjs file under functions/ (compile TypeScript to .js first)",
+  ),
+  parameters: z.record(z.string(), z.unknown()).optional(),
+});
+export type SpecialistFunction = z.infer<typeof specialistFunctionSchema>;
+
 // Kept standalone for the npm CLI; matches the public partner-widget contract.
 const hostParameter = z.union([
   z.strictObject({ type: z.enum(["string", "boolean"]) }),
@@ -155,6 +172,7 @@ export const specialistCapabilitiesSchema = z.strictObject({
   actionCards: z.boolean().optional(),
   audioCapture: z.boolean().optional(),
   mediaGeneration: z.boolean().optional(),
+  websitePublishing: z.boolean().optional(),
   fileReading: z.boolean().optional(),
   reminders: z.boolean().optional(),
 });
@@ -323,6 +341,7 @@ export const specialistManifestSchema = z
     knowledge: z.array(safeRelativePathSchema).optional(),
     templates: z.array(safeRelativePathSchema).optional(),
     tools: z.array(specialistToolSchema),
+    functions: z.array(specialistFunctionSchema).max(8).optional(),
     hostActions: hostActions.optional(),
     preferredModel: z.string().trim().min(1).max(160).optional(),
     modelMode: z.enum(["default", "pinned"]).optional(),

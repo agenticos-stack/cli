@@ -3,7 +3,16 @@ import { DEFAULT_API_URL, readCredentials, type ConfigLocationOptions } from "..
 import { CliError, EXIT_CODES } from "../errors.js";
 import { assertNoInternalCostLeak } from "../security.js";
 
-/** Zod schema for `GET /v2/partners/payouts` (strips any unexpected keys). */
+const connectSummarySchema = z.object({
+  stripeConnected: z.boolean().default(false),
+  connectStatus: z.string().min(1).default("not_connected"),
+  payoutsEnabled: z.boolean().default(false),
+  chargesEnabled: z.boolean().default(false),
+  detailsSubmitted: z.boolean().default(false),
+  stripeAccountId: z.string().nullable().default(null),
+});
+
+/** Zod schema for normalized partner payouts response (supports live API and legacy shapes). */
 export const partnerPayoutsResponseSchema = z.object({
   currency: z
     .string()
@@ -19,7 +28,9 @@ export const partnerPayoutsResponseSchema = z.object({
     availableCents: z.number().int().nonnegative().default(0),
     paidOutCents: z.number().int().nonnegative().default(0),
     totalHires: z.number().int().nonnegative().default(0),
+    totalTokensConsumed: z.number().int().nonnegative().default(0),
   }),
+  connect: connectSummarySchema.optional(),
   specialists: z
     .array(
       z.object({
@@ -48,6 +59,117 @@ export const partnerPayoutsResponseSchema = z.object({
     .default([]),
 });
 export type PartnerPayoutsResponse = z.infer<typeof partnerPayoutsResponseSchema>;
+
+const livePayoutEntrySchema = z.object({
+  id: z.string().min(1),
+  specialistId: z.string().min(1).optional(),
+  status: z.string().min(1),
+  grossCents: z.number().int().nonnegative().default(0),
+  partnerShareCents: z.number().int().nonnegative().default(0),
+  platformFeeCents: z.number().int().nonnegative().default(0),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
+  availableAt: z.union([z.string(), z.number()]).nullable().optional(),
+  paidAt: z.union([z.string(), z.number()]).nullable().optional(),
+  createdAt: z.union([z.string(), z.number()]).nullable().optional(),
+});
+
+const livePayoutsPayloadSchema = z.object({
+  summary: z.object({
+    totalGrossCents: z.number().int().nonnegative(),
+    totalPartnerShareCents: z.number().int().nonnegative(),
+    totalPlatformFeeCents: z.number().int().nonnegative(),
+    pendingCents: z.number().int().nonnegative().default(0),
+    availableCents: z.number().int().nonnegative().default(0),
+    paidCents: z.number().int().nonnegative().default(0),
+    totalTokensConsumed: z.number().int().nonnegative().default(0),
+  }),
+  connect: connectSummarySchema.optional(),
+  entries: z.array(livePayoutEntrySchema).default([]),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
+});
+
+function formatTimestamp(value: string | number | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? new Date(value).toISOString().slice(0, 10) : undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function normalizePayoutsPayload(rawPayload: unknown): PartnerPayoutsResponse {
+  const unwrapped =
+    rawPayload &&
+    typeof rawPayload === "object" &&
+    !Array.isArray(rawPayload) &&
+    "ok" in rawPayload &&
+    (rawPayload as { ok: unknown }).ok === true &&
+    "data" in rawPayload
+      ? (rawPayload as { data: unknown }).data
+      : rawPayload;
+
+  const liveParsed = livePayoutsPayloadSchema.safeParse(unwrapped);
+  if (liveParsed.success) {
+    const live = liveParsed.data;
+    const currency = live.currency ?? live.entries[0]?.currency ?? "HKD";
+    const bySpec = new Map<
+      string,
+      { slug: string; hires: number; grossRevenueCents: number; netPayoutCents: number }
+    >();
+    const payouts: PartnerPayoutsResponse["payouts"] = [];
+    for (const entry of live.entries) {
+      if (entry.status !== "reversed" && entry.specialistId) {
+        const current = bySpec.get(entry.specialistId) ?? {
+          slug: entry.specialistId,
+          hires: 0,
+          grossRevenueCents: 0,
+          netPayoutCents: 0,
+        };
+        current.hires += 1;
+        current.grossRevenueCents += entry.grossCents;
+        current.netPayoutCents += entry.partnerShareCents;
+        bySpec.set(entry.specialistId, current);
+      }
+      const availableAt = formatTimestamp(entry.availableAt);
+      const paidAt = formatTimestamp(entry.paidAt);
+      payouts.push({
+        id: entry.id,
+        status: entry.status,
+        amountCents: entry.partnerShareCents,
+        ...(entry.currency ? { currency: entry.currency } : {}),
+        ...(availableAt ? { availableAt } : {}),
+        ...(paidAt ? { paidAt } : {}),
+      });
+    }
+    const nonReversedCount = live.entries.filter((e) => e.status !== "reversed").length;
+    return partnerPayoutsResponseSchema.parse({
+      currency,
+      revenueSharePartnerPct: 80,
+      revenueSharePlatformPct: 20,
+      summary: {
+        grossRevenueCents: live.summary.totalGrossCents,
+        platformFeeCents: live.summary.totalPlatformFeeCents,
+        netPayoutCents: live.summary.totalPartnerShareCents,
+        pendingHoldCents: live.summary.pendingCents,
+        availableCents: live.summary.availableCents,
+        paidOutCents: live.summary.paidCents,
+        totalHires: nonReversedCount,
+        totalTokensConsumed: live.summary.totalTokensConsumed,
+      },
+      ...(live.connect ? { connect: live.connect } : {}),
+      specialists: [...bySpec.values()],
+      payouts,
+    });
+  }
+
+  return partnerPayoutsResponseSchema.parse(unwrapped);
+}
 
 /** Options for `agenticos earnings`. */
 export type EarningsCommandOptions = ConfigLocationOptions & {
@@ -80,6 +202,17 @@ export function formatEarningsSummary(data: PartnerPayoutsResponse): string {
     `  Available:        ${formatCurrency(summary.availableCents, currency)}`,
     `  Paid Out:         ${formatCurrency(summary.paidOutCents, currency)}`,
   ];
+
+  if (summary.totalTokensConsumed > 0) {
+    lines.push(`  Tokens Consumed:  ${summary.totalTokensConsumed.toLocaleString()}`);
+  }
+
+  if (data.connect) {
+    const connectLabel = data.connect.stripeConnected
+      ? `${data.connect.connectStatus} (payouts ${data.connect.payoutsEnabled ? "enabled" : "disabled"})`
+      : "not connected";
+    lines.push(`  Stripe Connect:   ${connectLabel}`);
+  }
 
   if (data.specialists.length > 0) {
     lines.push("", "By Specialist:");
@@ -144,7 +277,7 @@ export async function earningsCommand(
   const rawPayload: unknown = await response.json();
   assertNoInternalCostLeak(rawPayload, "GET /v2/partners/payouts");
 
-  const payouts = partnerPayoutsResponseSchema.parse(rawPayload);
+  const payouts = normalizePayoutsPayload(rawPayload);
   const formatted = formatEarningsSummary(payouts);
 
   return {
