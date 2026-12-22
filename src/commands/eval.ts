@@ -24,12 +24,20 @@ export const evalAssertionSchema = z.strictObject({
 });
 export type EvalAssertion = z.infer<typeof evalAssertionSchema>;
 
+/** Deterministic mock response for a partner tool during eval runs. */
+export const evalToolMockSchema = z.strictObject({
+  status: z.number().int().min(100).max(599).default(200),
+  body: z.unknown(),
+});
+export type EvalToolMock = z.infer<typeof evalToolMockSchema>;
+
 /** Single specialist evaluation case. */
 export const evalCaseSchema = z.strictObject({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(160).optional(),
   input: z.string().trim().min(1).max(1000),
   skill: z.string().min(1).optional(),
+  mocks: z.record(z.string(), evalToolMockSchema).optional(),
   assert: evalAssertionSchema,
 });
 export type EvalCase = z.infer<typeof evalCaseSchema>;
@@ -37,6 +45,7 @@ export type EvalCase = z.infer<typeof evalCaseSchema>;
 /** Full eval suite JSON schema (`evals/smoke.json`). */
 export const evalSuiteSchema = z.strictObject({
   passThreshold: z.number().min(0).max(1).default(0.9),
+  mocks: z.record(z.string(), evalToolMockSchema).optional(),
   cases: z.array(evalCaseSchema).min(1),
 });
 export type EvalSuite = z.infer<typeof evalSuiteSchema>;
@@ -68,6 +77,7 @@ export type EvalCaseResult = {
   judgeScore?: number | undefined;
   judgeGrounded?: boolean | undefined;
   judgeReason?: string | undefined;
+  skippedLiveAssertions?: string[] | undefined;
 };
 
 /** Aggregated result returned by `evalCommand`. */
@@ -82,6 +92,7 @@ export type EvalCommandResult = {
   modelLabel?: string | undefined;
   totalTokensUsed?: number | undefined;
   judgeEnabled?: boolean | undefined;
+  skippedLiveAssertions?: string[] | undefined;
   results: EvalCaseResult[];
 };
 
@@ -217,10 +228,14 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
   if (options.live) {
     const creds = readCredentials({
       configDir: options.configDir,
+      profile: options.profile,
       env: options.env,
     });
     const apiKey =
-      options.apiKey?.trim() || options.env?.AGENTICOS_API_KEY?.trim() || creds?.apiKey;
+      options.apiKey?.trim() ||
+      options.env?.AGENTICOS_API_KEY?.trim() ||
+      creds?.apiKey ||
+      creds?.sessionToken;
     if (!apiKey) {
       throw new CliError(
         EXIT_CODES.AUTH_ERROR,
@@ -361,6 +376,7 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
   }
 
   const results: EvalCaseResult[] = [];
+  const suiteSkippedAssertions = new Set<string>();
 
   for (const evalCase of suite.cases) {
     let output: string;
@@ -372,6 +388,26 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
       output = generateLocalSpecialistReply(bundle, evalCase.input, evalCase.skill).reply;
     }
 
+    const caseSkipped: string[] = [];
+    if (evalCase.assert.mustCallTools && evalCase.assert.mustCallTools.length > 0) {
+      caseSkipped.push("mustCallTools");
+    }
+    if (evalCase.assert.mustNotCallTools && evalCase.assert.mustNotCallTools.length > 0) {
+      caseSkipped.push("mustNotCallTools");
+    }
+    if (evalCase.assert.mustRenderSurface && evalCase.assert.mustRenderSurface.length > 0) {
+      caseSkipped.push("mustRenderSurface");
+    }
+    if (evalCase.assert.mustPublishCanvas !== undefined) {
+      caseSkipped.push("mustPublishCanvas");
+    }
+    if (evalCase.assert.rubric) {
+      caseSkipped.push("rubric");
+    }
+    for (const item of caseSkipped) {
+      suiteSkippedAssertions.add(item);
+    }
+
     const failures = evaluateCaseOutput(evalCase, output);
     results.push({
       id: evalCase.id,
@@ -379,6 +415,7 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
       passed: failures.length === 0,
       failures,
       outputLength: output.length,
+      ...(caseSkipped.length > 0 ? { skippedLiveAssertions: caseSkipped } : {}),
     });
   }
 
@@ -386,6 +423,7 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
   const passedCount = results.filter((entry) => entry.passed).length;
   const failedCount = total - passedCount;
   const passRate = total === 0 ? 0 : passedCount / total;
+  const skippedLiveAssertions = [...suiteSkippedAssertions];
 
   return {
     passed: passRate >= threshold,
@@ -394,6 +432,8 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
     total,
     passedCount,
     failedCount,
+    mode: "static",
+    ...(skippedLiveAssertions.length > 0 ? { skippedLiveAssertions } : {}),
     results,
   };
 }

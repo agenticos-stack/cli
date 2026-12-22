@@ -7,6 +7,15 @@ export type LoadedSkillFile = {
   content: string;
 };
 
+/** Loaded sandboxed JS/MJS function file attached to a specialist bundle. */
+export type LoadedFunctionFile = {
+  name: string;
+  description: string;
+  entry: string;
+  parameters?: Record<string, unknown> | undefined;
+  content: string;
+};
+
 /** Fully loaded specialist files from disk. */
 export type LoadedSpecialistBundle = {
   manifestPath: string;
@@ -17,6 +26,7 @@ export type LoadedSpecialistBundle = {
   skills: LoadedSkillFile[];
   knowledge: LoadedSkillFile[];
   templates: LoadedSkillFile[];
+  functions: LoadedFunctionFile[];
   evalsContent: string;
 };
 
@@ -58,6 +68,16 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
       content,
     };
   });
+  const functions: LoadedFunctionFile[] = (loaded.manifest.functions ?? []).map((fn) => {
+    const content = readContainedRegularFile(loaded.rootDir, fn.entry, "function");
+    return {
+      name: fn.name,
+      description: fn.description,
+      entry: fn.entry,
+      ...(fn.parameters ? { parameters: fn.parameters } : {}),
+      content,
+    };
+  });
   const evalsContent = readContainedRegularFile(
     loaded.rootDir,
     loaded.manifest.evalsFile,
@@ -73,6 +93,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     skills,
     knowledge,
     templates,
+    functions,
     evalsContent,
   };
 }

@@ -2,9 +2,12 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { CliError, EXIT_CODES } from "./errors.js";
 
 /** Default AgenticOS Partner API origin. */
 export const DEFAULT_API_URL = "https://api-v2.agenticos.hk";
+
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 
 /** Stored partner CLI credentials schema (`~/.agenticos/credentials.json`). */
 export const credentialsSchema = z.strictObject({
@@ -20,8 +23,22 @@ export type PartnerCredentials = z.infer<typeof credentialsSchema>;
 /** Options controlling where credentials are read or written. */
 export type ConfigLocationOptions = {
   configDir?: string | undefined;
+  profile?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
 };
+
+/** Resolve and validate an optional credential profile name. */
+export function resolveProfileName(options: ConfigLocationOptions = {}): string | undefined {
+  const raw = options.profile?.trim() || (options.env ?? process.env).AGENTICOS_PROFILE?.trim();
+  if (!raw || raw.toLowerCase() === "default") return undefined;
+  if (!PROFILE_NAME_RE.test(raw)) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      `Invalid profile name "${raw}": use 1-32 alphanumeric characters, hyphens, or underscores.`,
+    );
+  }
+  return raw.toLowerCase();
+}
 
 /** Resolve the CLI config directory (`AGENTICOS_CONFIG_DIR` or `~/.agenticos`). */
 export function resolveConfigDir(options: ConfigLocationOptions = {}): string {
@@ -35,9 +52,11 @@ export function resolveConfigDir(options: ConfigLocationOptions = {}): string {
   return join(homedir(), ".agenticos");
 }
 
-/** Resolve the full path to `credentials.json`. */
+/** Resolve the full path to `credentials.json` (or `credentials.<profile>.json`). */
 export function resolveCredentialsPath(options: ConfigLocationOptions = {}): string {
-  return join(resolveConfigDir(options), "credentials.json");
+  const profile = resolveProfileName(options);
+  const filename = profile ? `credentials.${profile}.json` : "credentials.json";
+  return join(resolveConfigDir(options), filename);
 }
 
 /** Persist partner credentials with strict `0600` file permissions. */

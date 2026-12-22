@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -265,5 +265,253 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     await server.close();
     handles.pop();
     await expect(fetch(server.healthUrl)).rejects.toThrow();
+  });
+
+  it("serves Dev Console UI, supports cloud-mode multi-turn + Canvas + /trace + MCP forwarding, and hot-reloads safely", async () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "cloud-dev-bot");
+    initCommand({
+      slug: "cloud-dev-bot",
+      targetDir: specialistDir,
+      name: "Cloud Dev Bot",
+      category: "operations",
+    });
+
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v2/partners/dev-session/turn")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        seenBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              roleId: "cloud-dev-bot",
+              slug: "cloud-dev-bot",
+              reply: `Cloud reply #${seenBodies.length}`,
+              modelLabel: "gemini-2.5-flash",
+              tokensUsed: 120,
+              latencyMs: 55,
+              toolsCalled: [{ name: "search_items", ok: true, latencyMs: 18, summary: "2 items" }],
+              surfacesRendered: ["metrics"],
+              surfacePayloads: [{ kind: "metrics", title: "KPIs", fallbackText: "Score: 98" }],
+              artifact: {
+                id: "art_dev_1",
+                kind: "html",
+                title: "Summary Report",
+                html: "<!doctype html><html><body><h1>Report</h1></body></html>",
+                version: 1,
+              },
+              canvasPublished: true,
+              canvasSandboxWarnings: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const server = await startDevServer({
+      dir: specialistDir,
+      host: "127.0.0.1",
+      port: 0,
+      cloud: true,
+      watch: false,
+      apiUrl: "https://api.example.test",
+      apiKey: ["aosk", "live", "devserverkey1234"].join("_"),
+      fetchImpl: mockFetch,
+    });
+    handles.push(server);
+    expect(server.mode).toBe("cloud");
+
+    // 1. Dev Console HTML with strict opaque sandbox iframe + CSP
+    const consoleRes = await fetch(server.consoleUrl);
+    expect(consoleRes.status).toBe(200);
+    const consoleHtml = await consoleRes.text();
+    expect(consoleHtml).toContain("Cloud Dev Bot");
+    expect(consoleHtml).toContain('sandbox="allow-scripts"');
+    expect(consoleHtml).toContain("connect-src 'none'");
+
+    // 2. First cloud /chat turn
+    const chat1 = await fetch(server.chatUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "First turn", threadId: "t_cloud_1" }),
+    });
+    expect(chat1.status).toBe(200);
+    const chat1Json = (await chat1.json()) as {
+      mode: string;
+      reply: string;
+      canvasPublished: boolean;
+      toolsCalled: Array<{ name: string }>;
+      artifact: { title: string } | null;
+    };
+    expect(chat1Json.mode).toBe("cloud");
+    expect(chat1Json.reply).toBe("Cloud reply #1");
+    expect(chat1Json.canvasPublished).toBe(true);
+    expect(chat1Json.toolsCalled[0]?.name).toBe("search_items");
+    expect(chat1Json.artifact?.title).toBe("Summary Report");
+
+    // 3. Hot-reload valid edit + second turn receives updated prompt & history
+    const promptPath = join(specialistDir, "prompts/system.md");
+    writeFileSync(promptPath, `${readFileSync(promptPath, "utf8")}\nHOT_RELOAD_MARKER\n`, "utf8");
+    const reloadOk = server.reload();
+    expect(reloadOk.ok).toBe(true);
+    expect(reloadOk.reloadCount).toBe(1);
+
+    const chat2 = await fetch(server.chatUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Second turn", threadId: "t_cloud_1" }),
+    });
+    expect(chat2.status).toBe(200);
+    expect((seenBodies[1]?.history as Array<{ role: string }>)?.length).toBe(2);
+    const sentFiles = seenBodies[1]?.files as Array<{ path: string; content: string }>;
+    expect(sentFiles.find((f) => f.path === "prompts/system.md")?.content).toContain(
+      "HOT_RELOAD_MARKER",
+    );
+
+    // 4. Malformed reload retains last good bundle and reports error cleanly
+    writeFileSync(join(specialistDir, "agenticos.specialist.json"), "{not-valid-json", "utf8");
+    const reloadBad = server.reload();
+    expect(reloadBad.ok).toBe(false);
+    expect(reloadBad.error).toBeTruthy();
+
+    // 5. MCP ask routes through cloud dev-session runner using retained good bundle
+    const mcpRes = await fetch(server.mcpUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "ask", arguments: { message: "Via MCP" } },
+      }),
+    });
+    expect(mcpRes.status).toBe(200);
+    const mcpJson = (await mcpRes.json()) as { result: { content: Array<{ text: string }> } };
+    expect(mcpJson.result.content[0]?.text).toBe("Cloud reply #3");
+
+    // 6. GET /trace exposes structured traces and lastReloadError
+    const traceRes = await fetch(server.traceUrl);
+    expect(traceRes.status).toBe(200);
+    const traceJson = (await traceRes.json()) as {
+      mode: string;
+      reloadCount: number;
+      lastReloadError: string | null;
+      traces: Array<{ channel: string; toolsCalled: Array<{ name: string }> }>;
+    };
+    expect(traceJson.mode).toBe("cloud");
+    expect(traceJson.reloadCount).toBe(1);
+    expect(traceJson.lastReloadError).toBeTruthy();
+    expect(traceJson.traces).toHaveLength(3);
+    assertNoInternalCostLeak(traceJson, "dev-trace");
+  });
+
+  it("relays --tunnel tool_callback turns to a real local HTTP API and resumes cloud turn", async () => {
+    const http = await import("node:http");
+    const root = makeTempDir();
+    initCommand({ slug: "tunnel-demo", targetDir: root, template: "tool-api" });
+
+    // Start local mock API server on an ephemeral port
+    const localRequests: string[] = [];
+    const localApi = http.createServer((req, res) => {
+      localRequests.push(req.url ?? "/");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ items: [{ id: "local-1", title: "Fresh Local Row" }] }));
+    });
+    await new Promise<void>((resolveReady) => localApi.listen(0, "127.0.0.1", resolveReady));
+    const localAddr = localApi.address();
+    const localPort = typeof localAddr === "object" && localAddr ? localAddr.port : 0;
+
+    let cloudStep = 0;
+    const mockCloudFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (!url.includes("/v2/partners/dev-session/turn")) {
+        return fetch(input, init);
+      }
+      cloudStep += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        tunneledTools?: string[];
+        tunnelContinuation?: { toolResults: Array<{ body: string; ok: boolean }> };
+      };
+      if (cloudStep === 1) {
+        expect(body.tunneledTools).toContain("search_items");
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              status: "tool_callback",
+              roleId: "tunnel-demo",
+              slug: "tunnel-demo",
+              tokensUsed: 30,
+              pendingCalls: [
+                {
+                  toolCallId: "tc_1",
+                  name: "search_items",
+                  displayName: "search_items",
+                  transport: "http_get",
+                  endpoint: "https://api.example.com/v1/items?q={query}",
+                  arguments: { query: "coffee" },
+                },
+              ],
+              continuationMessages: [{ role: "user", content: "find coffee" }],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const resumedBody = body.tunnelContinuation?.toolResults[0]?.body ?? "";
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            status: "completed",
+            roleId: "tunnel-demo",
+            slug: "tunnel-demo",
+            reply: `Local API returned: ${resumedBody}`,
+            tokensUsed: 25,
+            modelLabel: "mock-cloud",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const server = await startDevServer({
+      dir: root,
+      port: 0,
+      cloud: true,
+      watch: false,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_test_key",
+      tunnels: [`http://127.0.0.1:${localPort}`],
+      fetchImpl: mockCloudFetch,
+    });
+
+    try {
+      const healthRes = await fetch(server.healthUrl);
+      const health = (await healthRes.json()) as { tunneledTools: string[] };
+      expect(health.tunneledTools).toContain("search_items");
+
+      const consoleHtml = await (await fetch(server.consoleUrl)).text();
+      expect(consoleHtml).toContain("Tunnel (1)");
+
+      const chatRes = await fetch(server.chatUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "find coffee" }),
+      });
+      expect(chatRes.status).toBe(200);
+      const chat = (await chatRes.json()) as { reply: string; tokensUsed: number };
+      expect(localRequests).toEqual(["/v1/items?q=coffee"]);
+      expect(chat.reply).toContain("Fresh Local Row");
+      expect(chat.tokensUsed).toBe(55);
+    } finally {
+      await server.close();
+      await new Promise<void>((resolveClose) => localApi.close(() => resolveClose()));
+    }
   });
 });

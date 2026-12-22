@@ -13,6 +13,8 @@ import { CliError, EXIT_CODES } from "../errors.js";
 const API_KEY_PATTERN = /^aosk_[A-Za-z0-9_-]{8,}$/;
 
 const otpVerifyResponseSchema = z.object({
+  apiKey: z.string().min(8).optional(),
+  keyPrefix: z.string().min(1).optional(),
   sessionToken: z.string().min(1).optional(),
   token: z.string().min(1).optional(),
   partnerId: z.string().min(1).optional(),
@@ -362,13 +364,19 @@ export async function loginCommand(options: LoginCommandOptions): Promise<LoginC
     );
   }
 
+  const deviceLabel = (options.label?.trim() || `CLI (${hostname()})`).slice(0, 64);
   const verifyResponse = await fetchFn(`${apiUrl}/v2/partners/auth/otp/verify`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
     },
-    body: JSON.stringify({ email: checkedEmail, code: otp }),
+    body: JSON.stringify({
+      email: checkedEmail,
+      code: otp,
+      issueApiKey: true,
+      label: deviceLabel,
+    }),
   });
   if (!verifyResponse.ok) {
     const exitCode =
@@ -378,19 +386,22 @@ export async function loginCommand(options: LoginCommandOptions): Promise<LoginC
     throw new CliError(exitCode, `OTP verification failed (HTTP ${verifyResponse.status})`);
   }
 
-  const payload = otpVerifyResponseSchema.parse(await verifyResponse.json());
+  const rawVerifyJson: unknown = await verifyResponse.json();
+  const payload = otpVerifyResponseSchema.parse(unwrapApiEnvelope(rawVerifyJson));
+  const issuedApiKey = payload.apiKey;
   const sessionToken = payload.sessionToken ?? payload.token;
-  if (!sessionToken) {
+  if (!issuedApiKey && !sessionToken) {
     throw new CliError(
       EXIT_CODES.AUTH_ERROR,
-      "OTP verification response did not include a sessionToken",
+      "OTP verification response did not include an apiKey or sessionToken",
     );
   }
 
+  const secret = issuedApiKey ?? sessionToken!;
   const saved = writeCredentials(
     {
       apiUrl,
-      sessionToken,
+      ...(issuedApiKey ? { apiKey: issuedApiKey } : { sessionToken }),
       email: payload.email ?? checkedEmail,
       ...(payload.partnerId ? { partnerId: payload.partnerId } : {}),
     },
@@ -402,7 +413,7 @@ export async function loginCommand(options: LoginCommandOptions): Promise<LoginC
     method: "otp",
     apiUrl,
     credentialsPath: saved.path,
-    maskedCredential: maskSecret(sessionToken),
+    maskedCredential: maskSecret(secret),
     email: payload.email ?? checkedEmail,
     ...(payload.partnerId ? { partnerId: payload.partnerId } : {}),
   };

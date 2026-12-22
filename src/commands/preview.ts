@@ -124,7 +124,7 @@ function resolveTargetSlug(options: PreviewCommandOptions): string {
   } catch {
     throw new CliError(
       EXIT_CODES.USAGE_ERROR,
-      "Could not determine specialist slug. Pass --slug <slug> or run inside a specialist directory containing specialist.json.",
+      "Could not determine specialist slug. Pass --slug <slug> or run inside a specialist directory containing agenticos.specialist.json.",
     );
   }
 }

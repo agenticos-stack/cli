@@ -40,6 +40,8 @@ export type PublishCommandOptions = ConfigLocationOptions & {
   dir?: string | undefined;
   dryRun?: boolean | undefined;
   draft?: boolean | undefined;
+  live?: boolean | undefined;
+  judge?: boolean | undefined;
   apiUrl?: string | undefined;
   apiKey?: string | undefined;
   threshold?: number | undefined;
@@ -154,6 +156,7 @@ export function buildSpecialistBundle(
     ...loaded.skills.map((skill) => ({ path: skill.path, content: skill.content })),
     ...loaded.knowledge.map((kb) => ({ path: kb.path, content: kb.content })),
     ...loaded.templates.map((tpl) => ({ path: tpl.path, content: tpl.content })),
+    ...loaded.functions.map((fn) => ({ path: fn.entry, content: fn.content })),
     { path: loaded.manifest.evalsFile, content: loaded.evalsContent },
   ];
 
@@ -319,16 +322,16 @@ export async function publishCommand(
       new Blob([Uint8Array.from(avatarBytes)], { type: verified.contentType }),
       avatarFilename,
     );
-    const avatarRes = await fetchFn(
-      `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/avatar`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: avatarForm,
+    const avatarPath = options.draft
+      ? `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/avatar?draft=1`
+      : `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/avatar`;
+    const avatarRes = await fetchFn(avatarPath, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${authToken}`,
       },
-    );
+      body: avatarForm,
+    });
     if (!avatarRes.ok) {
       const exitCode =
         avatarRes.status === 401 || avatarRes.status === 403
@@ -356,8 +359,11 @@ export async function publishCommand(
     };
   }
 
-  const evalRequired = created.data?.specialist?.evalPassed === false;
+  const evalRequired = Boolean(options.live) || created.data?.specialist?.evalPassed === false;
   if (evalRequired) {
+    const evalBodyPayload = options.live
+      ? { mode: "live", ...(options.judge ? { useJudge: true } : {}) }
+      : {};
     const remoteEvalResponse = await fetchFn(
       `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/eval`,
       {
@@ -367,7 +373,7 @@ export async function publishCommand(
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify({}),
+        body: JSON.stringify(evalBodyPayload),
       },
     );
     if (!remoteEvalResponse.ok && remoteEvalResponse.status !== 404) {

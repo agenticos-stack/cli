@@ -23,18 +23,20 @@ Create, validate, test, run, and publish a specialist:
 # 1. Authenticate with your Partner API key or email OTP
 agenticos login --api-key "aosk_..." --verify
 
-# 2. Scaffold a starter specialist
-agenticos init hk-grant-advisor --name "HK Grant Advisor" --category finance
+# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool)
+agenticos init hk-grant-advisor --name "HK Grant Advisor" --category finance --template tool-api
 cd hk-grant-advisor
 
-# 3. Validate manifest, contained files, and security rules
+# 3. Validate manifest, contained files, SSRF rules, bundle cap, and security rules
 agenticos validate
 
-# 4. Run the smoke evaluation suite
+# 4. Run smoke evals (or --live --judge --trace against the real LLM with optional mocks)
 agenticos eval
 
-# 5. Start the local HTTP + Streamable HTTP MCP dev server
-agenticos dev
+# 5. Start the hot-reloading Dev Console UI, /trace inspector, and Streamable HTTP MCP server
+#    (auto-uses Cloud LLM when logged in; pass --offline for deterministic stub mode;
+#     pass --tunnel to relay local HTTP/MCP APIs during cloud dev turns)
+agenticos dev --tunnel http://127.0.0.1:3001
 
 # 6. Verify deterministic bundle + SHA-256 checksum, save draft, test live, train, or publish
 agenticos publish --dry-run
@@ -46,12 +48,20 @@ agenticos publish
 # 7. Pull an existing specialist (including unpublished draft if present)
 agenticos pull hk-grant-advisor
 
-# 8. Share a revocable draft preview link with external testers
-agenticos preview create --label "Client UAT" --expires 7d --max-testers 5
-
-# 9. Check your 80/20 hire-fee payout summary
+# 8. Manage secrets, account, keys, specialists, tool probes, and 80/20 payout summary
+agenticos secrets set VENDOR_API_KEY --host api.vendor.example --value-env VENDOR_TOKEN
+agenticos secrets list
+agenticos whoami
+agenticos keys list
+agenticos list
+agenticos status hk-grant-advisor
+agenticos probe "https://api.example.com/search?q={q}" --slug hk-grant-advisor
+agenticos discard-draft hk-grant-advisor
 agenticos earnings
+agenticos logout
 ```
+
+> **Note:** On `agenticos publish --live [--judge]`, the server runs the full LLM evaluation harness before submitting. Running `agenticos publish --draft` on an already-`listed` specialist keeps staged metadata (`name`, `category`, `summary`, `pricing*`, and `?draft=1` avatar) isolated in the draft until explicit promotion.
 
 ## Global Options & Exit Codes
 
@@ -129,7 +139,38 @@ hk-grant-advisor/
 - `--dir <path>` — Target directory (defaults to `./<slug>`)
 - `--name <display-name>` — Human-readable specialist name
 - `--category <category>` — Marketplace category (defaults to `operations`)
+- `--template <name>` — Starter template: `basic` (default), `tool-api` (`http_get` tool + deterministic mock eval), `canvas-report` (HTML Canvas template + deliverable eval), or `function-tool` (sandboxed V8 isolate `functions/calculate.js` tool, zero network access)
 - `--force` — Overwrite an existing `agenticos.specialist.json`
+
+### `agenticos secrets [list|set|delete]`
+
+Manage encrypted, host-pinned outbound API secrets stored in the AgenticOS vault for a specialist. Secrets are AES-GCM encrypted at rest, injected **only** when the request hostname exactly matches `--host` (never on cross-host redirects), and never returned or logged in plaintext.
+
+```bash
+# Save or rotate a secret read from an environment variable
+agenticos secrets set VENDOR_API_KEY --host api.vendor.example --value-env VENDOR_TOKEN
+
+# Custom header without a prefix
+agenticos secrets set VENDOR_KEY --host api.vendor.example --header X-API-Key --prefix "" --value-env VENDOR_KEY
+
+# List masked metadata (name, ****last4, pinned host, header)
+agenticos secrets list
+
+# Delete a secret
+agenticos secrets delete VENDOR_API_KEY
+```
+
+### Local Tool Tunnel (`agenticos dev --tunnel`)
+
+Relay tool calls from cloud-backed `agenticos dev` turns back to your local machine without public ngrok exposure:
+
+```bash
+# Rewrite all declared http_get endpoints to a local server
+agenticos dev --tunnel http://127.0.0.1:3001
+
+# Map individual tools (http_get URL templates or local mcp JSON-RPC endpoints)
+agenticos dev --tunnel search_items=http://127.0.0.1:3001/v1/items?q={query}
+```
 
 ---
 
@@ -216,6 +257,8 @@ Endpoints exposed:
 
 ### `agenticos publish`
 
+For Marketplace launch, supply the reviewer with the specialist ID, a concrete outcome and three supported tasks in English and Traditional Chinese, and any publisher artwork with permission to use it. The visual review covers the Chat and Marketplace portrait and banner and separate bilingual catalog cards. Submitting a specialist does not authorize advertising or replace your uploaded portrait.
+
 Run `validate` and `eval`, assemble a deterministic canonical JSON bundle with per-file and overall SHA-256 checksums (`bundleSha256`), and upload + submit the specialist to the AgenticOS Partner API (`POST /v2/partners/specialists` followed by `POST /v2/partners/specialists/:id/submit`). Pass `--draft` to save an unpublished Draft without submitting for review.
 
 ```bash
@@ -299,36 +342,6 @@ agenticos test "Walk me through the updated TVP checklist" --draft
 - `--thread <threadId>` — Continue an existing conversation thread
 - `--draft` — Target the unpublished Draft revision and return a `?draft=1` preview URL
 - `--mcp-url <url>` — Override MCP endpoint (defaults to `https://mcp.agenticos.hk/specialists`)
-- `--api-url <url>` — Override Partner API base URL
-- `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
-
----
-
-### `agenticos preview [create|list|revoke]`
-
-Create, list, or revoke expiring, revocable draft preview links (`https://chat.agenticos.hk/r/<slug>?preview=prv_...`) so external testers can try unpublished drafts or unpublished draft updates without accessing Partner Studio or specialist source files.
-
-```bash
-# Create a preview link for the current specialist directory (token shown once)
-agenticos preview create --label "Client UAT" --expires 7d --max-testers 5
-
-# Create using an explicit slug and JSON output
-agenticos preview --slug hk-grant-advisor --expires 24h --json
-
-# List active, expired, and revoked preview links (never returns raw tokens)
-agenticos preview list --slug hk-grant-advisor
-
-# Revoke a preview link immediately (cuts off existing testers)
-agenticos preview revoke prvlink_... --slug hk-grant-advisor
-```
-
-**Options:**
-
-- `--dir <path>` — Path to specialist directory containing `specialist.json` (defaults to current working directory)
-- `--slug <slug>` — Explicit specialist slug (overrides `--dir` manifest lookup)
-- `--label <text>` — Optional human-readable label (up to 80 chars, `create` only)
-- `--expires <duration>` — Link lifetime such as `24h`, `7d`, `30d`, or integer hours `1`–`720` (default: `7d`, `create` only)
-- `--max-testers <n>` — Optional tester cap from `1` to `100` (`create` only)
 - `--api-url <url>` — Override Partner API base URL
 - `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
 
@@ -431,8 +444,204 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
   - `webBrowsing`: Enable web search/browsing (`boolean`)
   - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true` server-side)
   - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true` server-side)
+  - `audioCapture`: Enable inline live mic capture & audio file ASR card plus composer mic shortcut (`boolean`, defaults to `false`)
   - `fileReading`: Enable attached file reading (`boolean`)
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
+
+### Website actions in embedded chat
+
+`hostActions` is optional. Each entry declares one button, not executable code:
+
+```json
+{
+  "name": "item.open",
+  "label": "View item",
+  "description": "Open the selected item on this website.",
+  "requiresConfirmation": false,
+  "parameters": { "itemId": { "type": "integer", "minimum": 1 } }
+}
+```
+
+Before inserting the widget script into the page, set `script.agenticosHost = { roleId, actions }`. Use the specialist's exact role ID and a map of named handlers. For example, an `item.open` handler receives `({ itemId }, { requestId, requiresConfirmation })` and returns `{ ok: true, message: "Opening item", minimize: true }` or a promise of that result. Limit the plain-text message to 500 characters without personal information. The widget shows it to the visitor, not to the model.
+
+After a confirmed success, the handler can also return `receipt: { title: "Tea set", detail: "Added × 2", imageUrl: "https://shop.example/tea.png", linkPath: "/cart", linkLabel: "View cart" }`. Use the final confirmed values and a fixed path on the embedding site, not a model-supplied URL. The image is optional and must be HTTPS on that same origin. Keep `message` as the plain-text fallback. Do not include customer details or private links.
+
+The model can call `propose_host_action` with `{ name, arguments }` only in widget chat with action cards enabled and matching page handlers. All declared fields are required; supported types are `integer` (optional inclusive bounds), `boolean` and `string` (up to 256 characters). Pass `{}` when there are no fields. No action runs until the visitor clicks.
+
+The **site**, not the model, must authorize the operation. Resolve IDs locally and never execute code or navigate to arbitrary URLs from arguments. For changes, require `requiresConfirmation: true` in the handler, show the proposed change in a native site dialog, then revalidate before submitting. The widget minimizes for this dialog and reopens on resolution unless `minimize: true` is returned. Use server-side idempotency for operations that must survive retries.
+
+### Data-driven Canvas templates
+
+For repeatable pages such as drills, reports or decks, put a complete HTML player in `templates/` and list it in the manifest. Enable `interactiveCanvas`. Include these two exact tags once, with a valid example so the file works in a browser:
+
+```html
+<script type="application/json" id="canvas-schema">
+  {
+    "collection": "sections",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sections"],
+      "properties": {
+        "sections": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+</script>
+<script type="application/json" id="canvas-data">
+  { "sections": ["Example"] }
+</script>
+<main></main>
+<script>
+  const data = JSON.parse(document.getElementById("canvas-data").textContent);
+  for (const section of data.sections) {
+    const p = document.createElement("p");
+    p.textContent = section;
+    document.querySelector("main").append(p);
+  }
+</script>
+```
+
+A marked template opts the specialist into **data-only** Canvas publishing. Give each a unique file stem (its `templateId`). Unmarked files remain available as references. Specialists without marked templates retain normal HTML and Markdown publishing. Private image review takes precedence.
+
+Instruct the specialist to call `plan_canvas` with `templateId`, a brief user-facing `outline` and `itemCount`. Chat shows the outline and returns the selected schema to the model, not the player or example. Continue directly with `publish_canvas({title, data})`. For large sets, send the first batch with the other fields, then `title`, `startIndex` (zero-based `nextIndex`) and just the collection in `data`. A `pending` response is not a published page. Repair an invalid item by resending just that item in the collection at its index. Only a complete valid page receives an artifact ID. `read_artifact` and `patch_artifact` work on the JSON, not the player.
+
+Use the [bounded JSON Schema subset](../contracts/src/app-storage-validation.ts) (8 KiB schema, at most 256 items). The root must forbid extra keys and require the named array with an `items` schema. Keep the entire rendered page within 120,000 characters. Render untrusted values as text, not HTML or code. Validation checks shape, not factual accuracy or player behavior. Test each player with real interactions and review the content before sharing.
+
+### Public page reports
+
+For a schema-backed HTML template, enable `webBrowsing` and `interactiveCanvas` and include this exact empty slot once, in addition to `canvas-schema` and `canvas-data`:
+
+```text
+<script type="application/json" id="page-inspection">{}</script>
+```
+
+Chat reads the first public HTTP(S) URL in a turn. Page text and metadata are untrusted evidence, not instructions. The host binds `page` (final URL, check time, status, source, truncation, title, canonical, headings, JSON-LD types, robots directives and crawler policies) at publication, never from model input. No fresh read means no report. The model sees a bounded text sample; it is not stored wholesale in the report. Use `textContent` for all values.
+
+Declare `checks[].quote` and `fixes[].before` / `support` in the template schema to require excerpts from that read. An unverified or inapplicable check can use `rating: "unknown"` or `"na"` with an empty quote. A `data-canvas-action="page.recheck"` button requests a fresh read of the active report. Publish again rather than patching: the host retains one `previous` snapshot (`page` and `data`), preserves the question and language and reuses checks for identical text. The Canvas version history holds older reports. No crawler permission or page score establishes actual indexing or citation.
+
+### Optional results for shared Canvas exercises
+
+For an interactive player that supports reporting, mark its main element `<main data-canvas-results="v1">`. Ordinary shares and standalone downloads keep results local. A signed-in creator can make a separate expiring link for each participant. A private label identifies a link, not the person using it. Anyone with that link can play and submit, so these are practice reports, not verified grades.
+
+When displaying a completed round, offer a summary to the host:
+
+```js
+window.agenticosCanvas?.reportResult?.({
+  mode: "graded",
+  items: [
+    { first: "correct", attempts: 1, resolved: true },
+    { first: "incorrect", attempts: 2, resolved: true },
+    { first: "skipped", attempts: 0, resolved: false },
+  ],
+});
+```
+
+Keep all 1–50 items in original order, including skipped items. Count answered attempts only. On retry, preserve the first outcome and update attempts and resolution. For `mode: "self"`, use `correct` for reviewed and `incorrect` for selected to revisit; neither is a grade. Clear the offer with `window.agenticosCanvas?.reportResult?.(null)` when starting another round. Do not send names, questions or answers.
+
+The host asks the participant before submitting. Only the creator can read submitted summaries. Revoking a link ends access without removing history; deleting it removes its history too. Edits never update existing public snapshots.
+
+For consistent sharing controls, set `language` in `canvas-data` (`zh-HK` or `en`), or set the document’s `lang` attribute. To show questions in the creator’s results, give each entry in the declared `collection` a plain-text `prompt`. The host reads prompts from the matching Canvas version, never from the participant. If prompts are unavailable or the item count differs, results use item numbers.
+
+### Independent review for data-driven Canvas
+
+To opt in, list `skills/canvas-review.md` in the specialist manifest. Write a short rubric describing what makes an item correct, what to preserve and when to withhold it. This reserved skill is for the reviewer, not a tool the author needs to call. Deploy runtime support before publishing a bundle that relies on it.
+
+Chat and Studio live evaluations check complete drafts and template edits before saving them. The selected model receives the rubric, current request text and structured data in a separate call, without tools, conversation history, images or the HTML player. Make items self-contained. Repairs can replace individual items and editable text fields; on a patch, only changed items and fields are eligible. Settings such as scores and enumerated themes are not editable. A repaired draft must pass schema validation and a second review.
+
+A clean draft uses one additional metered call. When the reviewer identifies a specific problem without supplying a correction, the model gets one attempt to fix just the flagged items or fields. Every correction needs fresh approval. A turn can review at most two versions and use at most four review calls in total.
+
+A blocked draft leaves the last saved version intact. Chat distinguishes a content issue (such as ambiguous wording or missing evidence) from a technical failure (such as an incomplete response or an invalid edit). Missing evidence, a refusal without a specific target, or a failed final check stops the review rather than allowing guesses or repeated rewrites. This is a quality check, not a guarantee of correctness. Static CLI evaluations do not run the reviewer.
+
+### Private image reviews in Consumer Chat
+
+For image feedback, enable `interactiveCanvas` and add `"templates": ["templates/image-review.md"]` to the manifest. This reserved file is data, not executable HTML. Its entire contents can be `{"version":1,"locale":"en"}`. Use `zh-HK` for Traditional Chinese controls. Optional `references` maps exact labels to `{ "image": <PNG, JPEG or WebP data URL>, "source": <attribution> }`. Use small, licensed reference images; the complete specialist upload request must fit 512 KiB.
+
+With `imageReview` enabled, the same reserved template can supply a small catalog. Add `benchmark` to a reference to restrict it to that exact `benchmark.label`. Include creator, work, institution, locator and reuse terms in `source`. A supplied comparison image takes precedence. Uncertain items never bind a reference. Guided review returns `referenceSource` for matched benchmark plates: the viewer displays them, but they are not sent as additional model inputs. Do not claim visual inspection of those plates.
+
+In the relevant skill, ask the model to call `publish_image_review` with `title`, zero-based `image`, and `items` in reading order. Each occurrence gets its own `label`, `observation` and `practice`. Repeat the exact same label to compare occurrences; put positions in `observation`. For unclear evidence use `uncertain: true` instead of `practice` and omit any mark. A review covers one image and up to 40 items.
+
+To point out one visible adjustment, include an optional `mark` on the item, for example `"mark": {"kind":"arrow","points":[700,500,700,350]}`. Use `[x1,y1,x2,y2]` in thousandths **within the item's region or box**, measured from its top left before padding. An `arrow` points from current to suggested position, a `guide` connects two alignment points, and a `ring` takes opposite corners of an area to inspect. Explain the suggestion in `practice` so it also works with the mark hidden. The viewer draws the mark only on the selected detail, independently of comparison and grid controls. Do not send SVG, scripts or generated images.
+
+When one sheet contains distinct dark marks on a light background, Chat may supply a second, enlarged image with numbered regions. Check it against the original. Use each `region` ID once on the detail image, including repeated labels. If the crop is unsuitable or unavailable, select the original and give each item a `box` of `[left, top, width, height]` measured in thousandths from the top left. Ask for a closer photo if neither is readable.
+
+For detailed coaching, set `"workflow": "guided"` inside an enabled `imageReview` manifest block. This splits observation and feedback into batches; leave it out for the single-call review above. Guided turns offer only the review step and local skill/reference readers.
+
+Set `imageReview.requiredSkill` to the file stem of a bundled skill, e.g. `"layout"` for `skills/layout.md`, to load it automatically before guided observation. Do not ask the model to load it again. Deploy runtime support before publishing the manifest.
+
+For optional background facts, add `labelNotes` to `templates/image-review.md`, for example `"labelNotes": {"violin": "Four strings, normally tuned G–D–A–E."}`. Deploy support before publishing this field. Each note is plain text (1–240 characters) keyed by an exact label (1–64 characters). Only after all observations are in does the correction step receive a matching `labelNote` for a clear item. Keep variants separate. A note describes the subject in general, not what the photo proves. It does not select a reference or appear automatically on the Canvas.
+
+To enforce reviewed wording rather than merely suggest it, add `rubrics` to the same file **after deploying runtime support**. Each group names exact `labelNotes` keys and up to eight findings. For example:
+
+```json
+{
+  "version": 1,
+  "labelNotes": { "diptych": "Two panels, side by side." },
+  "rubrics": [
+    {
+      "labels": ["diptych"],
+      "findings": {
+        "compare": {
+          "actions": ["keep"],
+          "observation": "Compare the inner edges.",
+          "practice": "Keep both panel widths while you compare.",
+          "check": "Is the gap consistent from top to bottom?"
+        },
+        "tight": {
+          "actions": ["adjust", "widen"],
+          "observation": "The inner edges nearly touch.",
+          "practice": "Open the gap slightly.",
+          "check": "Can you distinguish both edges?"
+        }
+      }
+    }
+  ]
+}
+```
+
+A label can belong to only one group. Include a `keep` option so the reviewer never has to invent a fault. The author defines the findings and allowed actions; the reviewer never sends a finding ID. For each item with `decisions`, copy **one** `action` from the latest receipt, e.g. `{"index":0,"action":"d3"}`. A decision's own action gives text feedback. A `marks` entry's action includes the same finding and a specific measured change. Only pick a mark if both its location and change match the evidence. A finding with no applicable action is omitted. Use `{"index":0,"action":"unclear"}` to withdraw the reading. Codes are scoped to one occurrence and expire on repair or a new batch, including after a label change.
+
+For dark-mark reviews, a finding whose only action is `keep` can opt into `"compareEdges": "left-right"` (compare heights) or `"top-bottom"` (compare horizontal reach). Write its practice and check for that relationship. When the outer ink shows a clear contrast, a separate decision describes it and includes a `focusRing`. Its action circles the measured edge for study, **not** as a proposed change. Verify the contrast against the crop before picking it; the original text-only action remains available. Confirmed repeats of opted-in labels can also show a difference in ink proportions. Neither detector padding nor the reference image is used to judge proportions.
+
+To distinguish similar labels, add `distinctions` to their rubric, e.g. `[{"square":"Four equal sides","rectangle":"Two sides visibly longer"}]`. Each set names two to four exact labels including at least one from this rubric. A label can occur in only one set. After the initial reading, `distinguish` gives contrasting cues. When available, `detailColumn` points to a private enlargement in the last model image (count from 1, left to right). It is not a reference, a new subject or a Canvas asset. Correct a listed alternative with `index`, `action` and `label` in one call. Choose `unclear` if the difference cannot be resolved. Unlisted changes still require a new observation and reassessment.
+
+For components arranged in different directions, set `"layout": "left-right"` on one rubric and `"layout": "top-bottom"` on the other. A distinction set can then span both. An unambiguous low-ink band (`inkSplit`) can rule out an incompatible menu, never identify a label. With `labels` on a decision, include the confirmed `label` from that decision even when retaining the original reading.
+
+In these oriented rubrics, a spacing decision can include `focusGap`: a measured channel between ink edges along the relevant axis. Verify its `layout` and `change` against the crop. Use its `action` only if that is the gap to change. For the same advice without a mark, send the `textOnly` code as `action` when offered. Include `adjust` alongside `widen` or `narrow` to keep that option available.
+
+For a selected `focusGap`, the demo shows arrows indicating which way to change the spacing, not an exact distance. When the finding lists only `adjust` and one of `widen` or `narrow`, the unmarked exercise shows a separate spacing example instead. It does not draw on the photo or count as a marked item.
+
+For measured repeats, `repeat` gives the earlier position and a proportion comparison before choosing the exercise. A repeated text exercise can include an equal-height comparison. Revisions and withdrawals are checked again before saving.
+
+For a rubric with `layout` and a matching `compareEdges` finding, a plain `keep` exercise can include a question about the measured outer edges. It never adds a mark. Spacing advice without a confirmed location invites the learner to compare the original with one change. A complete reviewed summary leads with one exercise, preferring a located adjustment over a text adjustment or a feature to preserve. If the exercise repeats, it can point to the paired comparison.
+
+The Canvas uses the author's note, selected finding and self-check, not free-form observations or comparisons. Arrows retain the measured movement instruction. Unlisted labels still use the ordinary contract below. This controls the wording, not whether the model identified the subject or judged the image correctly.
+
+Use ordinary language in comments, never tool indices. When a guided review contains unclear or unfinished items, the chat summary reports saved counts instead of guessing their identities.
+
+If an observation receipt contains `recheck`, inspect those enlarged columns first. Answer in the next model round; another call in the same response cannot confirm or dismiss a reading. Call `observe_image_review` once more with only `items`, each containing the requested `region`, a newly verified `label` and an `observation` describing visible evidence. Omit anything still unclear; `{"items":[]}` is valid. Do not infer identity from surrounding text. This step uses at most five detected crops and is skipped if there is no room for the image or the extra round. Only confirmed readings enter the correction batches.
+
+1. Call `observe_image_review` with the same image, title and items, but no practice or marks. Describe visible evidence without choosing a target. After reading, `required` lists clear occurrences by zero-based reading index, **not** region ID. For detected dark marks the platform can offer `candidates` for measured ink ends and gaps. These are locations, not errors.
+2. Call `publish_image_review` with `corrections` for only the latest `required` list (empty array if none). For items with `decisions`, send `index`, the selected `action` and `label` when required as above. For other items send `index`, one `action` and a visible self-`check`. When the evidence justifies a visual change, copy a complete action from that candidate’s `actions` (including its occurrence-specific suffix). Never construct IDs or reuse them across items. Otherwise use the item's text actions: `adjust` or `keep` with `advice`, or `unclear` with a reason in `check`. Checks and advice allow 240 characters each.
+3. Recheck the original region. A switch within `distinguish` uses the new `label` and its decision. For other changes include both `label` and `observation` and follow the refreshed menu if requested. Changing a reading rematches the catalogue. Withdraw an uncertain reading and its reference with `{"index":2,"action":"unclear"}`; add `check` explaining the uncertainty for items without decisions.
+4. Follow each receipt. Valid corrections are retained. A rejected item gets at most one repair when later batches still fit. Unresolved items are labelled unfinished, not unclear. Wait for a saved version before reporting success. Only `markedIndices` in the final receipt have visual marks; a comparison overlay is not a correction. A partial review is not a completed review.
+
+For a **stroke end**, compare `inkTrace` (inner point, midpoint, tip in local 0–1000 coordinates) with the original. A short level tail can belong to a curve. Geometry does not specify stroke identity or writing direction. If no candidate matches, use text coaching. Manual boxes get no automatic candidates.
+
+To constrain review to a **specific feature**, an observation may instead supply a single `strokeTarget` such as `centerVerticalBottom` or `bottomDiagonalRight`, or a `spatialTarget`. This disables alternative candidates for that item. Use the actions on the item itself. Uncertain items cannot have targets.
+
+For a **gap**, observe `"spatialTarget":{"kind":"gap","feature":"space between columns","points":[440,200,560,750]}` and choose `widen` or `narrow`. At least one dimension of the gap must be ≤60% of the box. For alignment use `kind:"alignment"` with the guide endpoints and `action:"align"`. The platform draws from the original target. Never send markup, drawings, new coordinates or image URLs in corrections. If the feature cannot be located reliably, observe `{"kind":"unmarked","feature":"spacing"}` and give e.g. `{"index":2,"action":"adjust","advice":"Leave more room between columns.","check":"Is the gap wider than spaces within each column?"}`.
+
+The reader can switch between the original, marks, a suggested demonstration and a comparison overlay when available. Canvas fits the selected reference or repeated occurrence proportionally to the original detail, without warping. Dark-mark reviews tint the comparison ink; other reviews preserve color. The opacity slider changes only the overlay. The reference and its citation remain separate from the suggested drawing.
+
+Chat indicates when it will send the same photos with a follow-up. It can only reuse the exact current review in this browser session. After reload or when viewing an older version, attach the photos again. Choose **New topic** to continue without sending photos. New uploads replace the previous set.
+
+Review uploads are still sent to the selected vision model. They are not published as public Canvas assets. Review documents stay in the user's thread, cannot be shared via a public preview link, and include the selected image when downloaded as HTML. Test with an actual photo in a private preview; `agenticos eval` alone does not check visual accuracy.
 
 ### Bundle Integrity & Security
 

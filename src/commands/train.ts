@@ -286,11 +286,16 @@ export async function trainCommand(options: TrainCommandOptions): Promise<TrainC
     if (patch.evalCases && patch.evalCases.length > 0) {
       const evalsAbs = resolveManifestPath(loadedManifest.rootDir, nextManifest.evalsFile);
       let existingCases: Array<Record<string, unknown>> = [];
+      let existingPassThreshold: number | undefined;
       if (existsSync(evalsAbs)) {
         try {
           const existingJson = JSON.parse(readFileSync(evalsAbs, "utf8")) as {
+            passThreshold?: unknown;
             cases?: Array<Record<string, unknown>>;
           };
+          if (typeof existingJson.passThreshold === "number") {
+            existingPassThreshold = existingJson.passThreshold;
+          }
           if (Array.isArray(existingJson.cases)) {
             existingCases = [...existingJson.cases];
           }
@@ -314,7 +319,11 @@ export async function trainCommand(options: TrainCommandOptions): Promise<TrainC
         else existingCases.push(nextEntry);
       }
       mkdirSync(dirname(evalsAbs), { recursive: true });
-      writeFileSync(evalsAbs, `${JSON.stringify({ cases: existingCases }, null, 2)}\n`, "utf8");
+      const nextEvalsDoc = {
+        ...(existingPassThreshold !== undefined ? { passThreshold: existingPassThreshold } : {}),
+        cases: existingCases,
+      };
+      writeFileSync(evalsAbs, `${JSON.stringify(nextEvalsDoc, null, 2)}\n`, "utf8");
       filesModified.push(nextManifest.evalsFile);
     }
   }
