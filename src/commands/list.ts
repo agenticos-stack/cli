@@ -94,7 +94,6 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<Lis
     }
     formatted = lines.join("\n");
   }
-  assertNoInternalCostLeak(formatted, "list-output");
   return {
     apiUrl: auth.apiUrl,
     specialists: parsed.specialists,

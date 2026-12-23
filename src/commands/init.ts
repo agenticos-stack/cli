@@ -350,9 +350,10 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
                     },
                   },
                   assert: {
-                    contains: ["180"],
+                    contains: [name, "Checklist"],
+                    notContains: ["TODO", "PLACEHOLDER"],
                     mustCallTools: ["calculate_quote"],
-                    minLength: 20,
+                    minLength: 40,
                   },
                 },
               ],
