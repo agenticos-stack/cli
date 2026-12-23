@@ -16,7 +16,8 @@ import { EXIT_CODES, runCli } from "./cli.js";
 import { readCredentials, resolveCredentialsPath } from "./config.js";
 import { earningsCommand } from "./commands/earnings.js";
 import { evalCommand } from "./commands/eval.js";
-import { initCommand } from "./commands/init.js";
+import { INIT_TEMPLATES, initCommand } from "./commands/init.js";
+import { listCommand } from "./commands/list.js";
 import { loginCommand } from "./commands/login.js";
 import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
 import { pullCommand } from "./commands/pull.js";
@@ -3032,5 +3033,66 @@ describe("previewCommand and CLI preview subcommands", () => {
     });
     expect(delCode).toBe(EXIT_CODES.OK);
     expect(stdoutDel.join("")).toContain("Deleted secret");
+  });
+
+  it("passes init -> validate -> eval -> publish --dry-run for every starter template", async () => {
+    for (const template of INIT_TEMPLATES) {
+      const dir = makeTempDir();
+      const slug = `tpl-${template}`;
+      initCommand({ slug, targetDir: dir, template });
+
+      const validation = validateCommand({ dir });
+      expect(validation.valid, `validate failed for template=${template}`).toBe(true);
+
+      const evalResult = await evalCommand({ dir });
+      expect(evalResult.passed, `eval failed for template=${template}`).toBe(true);
+
+      const dryRun = await publishCommand({ dir, dryRun: true });
+      expect(dryRun.dryRun, `publish --dry-run failed for template=${template}`).toBe(true);
+      expect(dryRun.bundleSha256).toMatch(/^[a-f0-9]{64}$/);
+    }
+  });
+
+  it("allows listCommand to return specialists whose summary prose contains 'HTML markup'", async () => {
+    const res = await listCommand({
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_test_1234",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialists: [
+                {
+                  id: "spec_html_1",
+                  slug: "html-markup-helper",
+                  roleId: "html-markup-helper",
+                  name: "HTML Helper",
+                  category: "content",
+                  summary: "Generates semantic HTML markup and gross margin tables.",
+                  evalSummary: {
+                    checks: [
+                      {
+                        name: "no_internal_cost_leak",
+                        ok: true,
+                        detail: "No internal cost/markup leaks detected.",
+                      },
+                    ],
+                  },
+                  status: "listed",
+                  pricingMode: "free_hire",
+                  priceCents: 0,
+                  currency: "HKD",
+                  evalPassed: true,
+                  updatedAt: 1797988283533,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(res.specialists).toHaveLength(1);
+    expect(res.specialists[0]?.slug).toBe("html-markup-helper");
   });
 });

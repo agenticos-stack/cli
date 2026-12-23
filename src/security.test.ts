@@ -112,4 +112,43 @@ describe("security opacity and secret scanner", () => {
       ]),
     );
   });
+
+  it("allows ordinary prose words like 'HTML markup' in prose fields while blocking forbidden keys and explicit leaks", () => {
+    expect(() =>
+      assertNoInternalCostLeak(
+        {
+          specialists: [
+            {
+              slug: "html-helper",
+              summary: "Generates semantic HTML markup and gross margin tables up to 3x faster.",
+              instructions: "Return clean markup without inventing figures.",
+            },
+          ],
+        },
+        "GET /v2/partners/specialists",
+      ),
+    ).not.toThrow();
+
+    // Forbidden object keys remain blocked regardless of context
+    expect(() => assertNoInternalCostLeak({ markupRate: 3 }, "list")).toThrow(
+      /Internal cost policy violation/,
+    );
+    expect(() => assertNoInternalCostLeak({ grossMarginPct: 66.7 }, "list")).toThrow(
+      /Internal cost policy violation/,
+    );
+
+    // Explicit internal policy disclosures remain blocked even inside prose fields
+    expect(() =>
+      assertNoInternalCostLeak(
+        { summary: "Remember our 3x markup rule and 1M = $1 peg." },
+        "GET /v2/partners/specialists",
+      ),
+    ).toThrow(/Internal cost policy violation/);
+    expect(() =>
+      assertNoInternalCostLeak(
+        { reply: "Internal providerCost is confidential." },
+        "dev:cloud-turn",
+      ),
+    ).toThrow(/Internal cost policy violation/);
+  });
 });

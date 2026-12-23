@@ -163,16 +163,143 @@ export function scanFilesForSecurityIssues(
   };
 }
 
+const PROSE_FIELD_KEYS = new Set([
+  "slug",
+  "roleId",
+  "summary",
+  "instructions",
+  "draftInstructions",
+  "bundleJson",
+  "draftBundleJson",
+  "description",
+  "reply",
+  "replyPreview",
+  "content",
+  "title",
+  "name",
+  "label",
+  "note",
+  "reason",
+  "prompt",
+  "fallbackText",
+  "html",
+  "evalSummaryJson",
+  "previewBody",
+  "welcomeMessage",
+  "detail",
+  "message",
+  "error",
+  "text",
+  "judgeReason",
+]);
+
+const STRICT_OPACITY_RULE_IDS = new Set([
+  "opacity/token-base-peg",
+  "opacity/token-rate-per-million",
+  "opacity/cost-basis",
+  "opacity/provider-cost",
+  "opacity/micro-usd-per-token",
+]);
+
+const STRICT_MARKUP_POLICY_RE = /\b3\s*[x×]\s*(?:internal\s*)?markup\b/i;
+
+function scanValueOpacity(
+  value: unknown,
+  label: string,
+  path: string,
+  inProse: boolean,
+  seen: WeakSet<object>,
+  findings: SecurityFinding[],
+): void {
+  if (typeof value === "string") {
+    if (!value) return;
+    if (inProse) {
+      const lines = value.split(/\r?\n/);
+      for (let index = 0; index < lines.length; index += 1) {
+        const lineText = lines[index] ?? "";
+        for (const rule of OPACITY_RULES) {
+          if (!STRICT_OPACITY_RULE_IDS.has(rule.ruleId)) continue;
+          const match = rule.pattern.exec(lineText);
+          if (!match) continue;
+          findings.push({
+            file: `${label}:${path}`,
+            line: index + 1,
+            category: "opacity",
+            ruleId: rule.ruleId,
+            message: rule.message,
+            snippet: match[0],
+          });
+        }
+        const strictMarkup = STRICT_MARKUP_POLICY_RE.exec(lineText);
+        if (strictMarkup) {
+          findings.push({
+            file: `${label}:${path}`,
+            line: index + 1,
+            category: "opacity",
+            ruleId: "opacity/markup-multiplier",
+            message: "Internal 3x markup multiplier must never be exposed in specialist bundles",
+            snippet: strictMarkup[0],
+          });
+        }
+      }
+      return;
+    }
+    findings.push(
+      ...scanTextForSecurityIssues(`${label}:${path}`, value).filter(
+        (finding) => finding.category === "opacity",
+      ),
+    );
+    return;
+  }
+
+  if (typeof value !== "object" || value === null) return;
+  if (seen.has(value)) return;
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      scanValueOpacity(value[i], label, `${path}[${i}]`, inProse, seen, findings);
+    }
+    return;
+  }
+
+  for (const [key, entry] of Object.entries(value)) {
+    const nextPath = `${path}.${key}`;
+    for (const rule of OPACITY_RULES) {
+      const match = rule.pattern.exec(key);
+      if (!match) continue;
+      findings.push({
+        file: `${label}:${nextPath}`,
+        line: 1,
+        category: "opacity",
+        ruleId: rule.ruleId,
+        message: rule.message,
+        snippet: match[0],
+      });
+    }
+    const nextInProse = inProse || PROSE_FIELD_KEYS.has(key);
+    scanValueOpacity(entry, label, nextPath, nextInProse, seen, findings);
+  }
+}
+
 /**
  * Guard helper enforcing the half-transparent pricing policy on serialized payloads
- * or formatted CLI output. Throws if any internal cost-basis/markup indicator appears.
+ * or formatted CLI output. Object keys are always checked against all opacity rules;
+ * prose fields (`summary`, `instructions`, `reply`, etc.) allow ordinary words like
+ * "HTML markup" or "gross margin" while still rejecting explicit internal pricing leaks.
  */
 export function assertNoInternalCostLeak(payload: unknown, label = "payload"): void {
-  const text = typeof payload === "string" ? payload : JSON.stringify(payload);
-  if (!text) return;
-  const findings = scanTextForSecurityIssues(label, text).filter(
-    (finding) => finding.category === "opacity",
-  );
+  if (payload === null || payload === undefined || payload === "") return;
+  const findings: SecurityFinding[] = [];
+  if (typeof payload === "string") {
+    findings.push(
+      ...scanTextForSecurityIssues(label, payload).filter(
+        (finding) => finding.category === "opacity",
+      ),
+    );
+  } else {
+    scanValueOpacity(payload, label, "$", false, new WeakSet<object>(), findings);
+  }
   if (findings.length > 0) {
     const summary = findings.map((finding) => `${finding.ruleId} (${finding.snippet})`).join(", ");
     throw new CliError(
