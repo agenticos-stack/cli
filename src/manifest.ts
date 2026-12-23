@@ -104,7 +104,7 @@ export const specialistToolSchema = z.union([
 ]);
 export type SpecialistTool = z.infer<typeof specialistToolSchema>;
 
-/** Sandboxed V8 isolate JS/MJS function declaration (zero network, zero bindings). */
+/** Sandboxed V8 isolate JS/MJS function declaration (zero direct network; optional host-pinned ctx.fetch). */
 export const specialistFunctionSchema = z.strictObject({
   name: z
     .string()
@@ -118,6 +118,7 @@ export const specialistFunctionSchema = z.strictObject({
     "Function entry must be a .js or .mjs file under functions/ (compile TypeScript to .js first)",
   ),
   parameters: z.record(z.string(), z.unknown()).optional(),
+  allowedHosts: z.array(z.string().trim().min(1).max(255)).max(4).optional(),
 });
 export type SpecialistFunction = z.infer<typeof specialistFunctionSchema>;
 

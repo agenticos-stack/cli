@@ -101,6 +101,16 @@ export {
   type SecretsCommandOptions,
   type SecretsCommandResult,
 } from "./commands/secrets.js";
+export {
+  formatLogsReport,
+  logsCommand,
+  type LogsCommandOptions,
+  type LogsCommandResult,
+  type LogsStatusFilter,
+  type LogsWindow,
+  type SpecialistLogEntry,
+  type SpecialistLogsSummary,
+} from "./commands/logs.js";
 export { buildDevConsoleHtml } from "./commands/dev-console.js";
 export {
   buildSpecialistBundle,

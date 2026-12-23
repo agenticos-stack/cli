@@ -209,6 +209,54 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     }
     seenFnNames.add(fn.name);
 
+    if (fn.allowedHosts && fn.allowedHosts.length > 0) {
+      if (fn.allowedHosts.length > 4) {
+        errors.push(`Function "${fn.name}" declares more than 4 allowedHosts.`);
+      }
+      for (const rawHost of fn.allowedHosts) {
+        const trimmed = rawHost.trim().toLowerCase();
+        if (
+          !trimmed ||
+          trimmed.includes("://") ||
+          trimmed.includes("/") ||
+          trimmed.includes("?") ||
+          trimmed.includes("#") ||
+          trimmed.includes("@") ||
+          trimmed.includes(":")
+        ) {
+          errors.push(
+            `Function "${fn.name}" allowedHost "${rawHost}" must be a bare public HTTPS hostname (no scheme, port, path, or credentials).`,
+          );
+          continue;
+        }
+        let parsedHost: URL;
+        try {
+          parsedHost = new URL(`https://${trimmed}`);
+        } catch {
+          errors.push(
+            `Function "${fn.name}" allowedHost "${rawHost}" is not a valid public hostname.`,
+          );
+          continue;
+        }
+        if (
+          parsedHost.port ||
+          parsedHost.pathname !== "/" ||
+          parsedHost.search ||
+          parsedHost.hash
+        ) {
+          errors.push(
+            `Function "${fn.name}" allowedHost "${rawHost}" must be a bare public HTTPS hostname.`,
+          );
+          continue;
+        }
+        if (isPrivateOrInternalHost(parsedHost.hostname)) {
+          errors.push(
+            `Function "${fn.name}" allowedHost "${rawHost}" is private or internal and blocked by SSRF policy.`,
+          );
+        }
+      }
+    }
+
     const fnContent = tryReadContainedFile(loaded.rootDir, fn.entry, "function", errors);
     if (fnContent !== null) {
       const fnBytes = Buffer.byteLength(fnContent, "utf8");
