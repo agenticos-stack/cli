@@ -3095,4 +3095,102 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(res.specialists).toHaveLength(1);
     expect(res.specialists[0]?.slug).toBe("html-markup-helper");
   });
+
+  it("validates function allowedHosts against SSRF policy", () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "fx-tool", targetDir: dir, template: "function-tool" });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    const fns = manifest.functions as Array<Record<string, unknown>>;
+
+    fns[0]!.allowedHosts = ["api.frankfurter.app"];
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    expect(validateCommand({ dir }).valid).toBe(true);
+
+    fns[0]!.allowedHosts = ["127.0.0.1"];
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    const bad = validateCommand({ dir });
+    expect(bad.valid).toBe(false);
+    expect(bad.errors.join("\n")).toContain("private or internal");
+
+    fns[0]!.allowedHosts = ["https://api.frankfurter.app/v1"];
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    const withScheme = validateCommand({ dir });
+    expect(withScheme.valid).toBe(false);
+    expect(withScheme.errors.join("\n")).toContain("bare public HTTPS hostname");
+  });
+
+  it("fetches and formats anonymized telemetry via logs command in text and --json modes", async () => {
+    const seenUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      seenUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            specialistId: "spec_fx_1",
+            slug: "fx-helper",
+            summary: {
+              window: "24h",
+              totalRuns: 4,
+              doneRuns: 3,
+              failedRuns: 1,
+              successRate: 75,
+              p50LatencyMs: 820,
+              p95LatencyMs: 5010,
+              avgWeightedTokens: 9200,
+              byChannel: { chat: 2, mcp: 1, guest: 1 },
+              topErrors: [{ category: "timeout", count: 1 }],
+            },
+            runs: [
+              {
+                id: "mrun_1",
+                channel: "mcp",
+                status: "failed",
+                latencyMs: 5010,
+                weightedTokens: 4100,
+                errorCategory: "timeout",
+                createdAt: 1798000000000,
+                completedAt: 1798000005010,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const stdoutText: string[] = [];
+    const textCode = await runCli(
+      ["logs", "fx-helper", "--window", "24h", "--status", "failed", "--limit", "10"],
+      {
+        env: { AGENTICOS_API_KEY: "aosk_test_key", AGENTICOS_API_URL: "https://api.example.test" },
+        fetchImpl,
+        io: { stdout: (c) => stdoutText.push(c), stderr: () => {} },
+      },
+    );
+    expect(textCode).toBe(EXIT_CODES.OK);
+    expect(seenUrls[0]).toContain(
+      "/v2/partners/specialists/fx-helper/logs?window=24h&status=failed&limit=10",
+    );
+    expect(stdoutText.join("")).toContain('Logs for "fx-helper" (window=24h)');
+    expect(stdoutText.join("")).toContain("success=75%");
+    expect(stdoutText.join("")).toContain("error=timeout");
+
+    const stdoutJson: string[] = [];
+    const jsonCode = await runCli(["logs", "fx-helper", "--json"], {
+      env: { AGENTICOS_API_KEY: "aosk_test_key", AGENTICOS_API_URL: "https://api.example.test" },
+      fetchImpl,
+      io: { stdout: (c) => stdoutJson.push(c), stderr: () => {} },
+    });
+    expect(jsonCode).toBe(EXIT_CODES.OK);
+    const parsed = JSON.parse(stdoutJson.join("")) as {
+      ok: boolean;
+      summary: { totalRuns: number };
+      runs: Array<{ id: string }>;
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.summary.totalRuns).toBe(4);
+    expect(parsed.runs[0]?.id).toBe("mrun_1");
+  });
 });

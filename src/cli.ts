@@ -21,6 +21,7 @@ import { deleteCommand } from "./commands/delete.js";
 import { keysCommand, type KeysAction } from "./commands/keys.js";
 import { probeCommand } from "./commands/probe.js";
 import { secretsCommand, type SecretsAction } from "./commands/secrets.js";
+import { formatLogsReport, logsCommand } from "./commands/logs.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -54,6 +55,7 @@ const VALUE_FLAGS = new Set([
   "header",
   "host",
   "label",
+  "limit",
   "max-testers",
   "mcp-url",
   "model",
@@ -63,6 +65,7 @@ const VALUE_FLAGS = new Set([
   "prefix",
   "profile",
   "slug",
+  "status",
   "template",
   "thread",
   "threshold",
@@ -70,6 +73,7 @@ const VALUE_FLAGS = new Set([
   "tunnel",
   "value",
   "value-env",
+  "window",
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -202,6 +206,7 @@ export function cliHelpText(): string {
     "  eval                   Execute specialist eval suite (--live [--judge] [--trace])",
     "  dev                    Start Dev Console UI (/), hot-reload, /trace, /chat & MCP (/mcp) (--cloud/--offline, --tunnel)",
     "  secrets [list|set|delete]  Manage encrypted host-pinned API secrets for a specialist",
+    "  logs [slug]            View anonymized run reliability, latency, and error categories (--window, --status, --limit)",
     "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run / --live [--judge])",
     "  pull <slug>            Download an existing specialist (Draft if present) into local files",
     '  train "<feedback>"     Send natural-language feedback to Specialist Trainer (--apply to write)',
@@ -1014,6 +1019,28 @@ export async function runCli(
           );
         } else {
           io.stdout(`Deleted secret "${result.name}" from "${result.slug}".\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "logs": {
+        const result = await logsCommand({
+          slug: parsed.positionals[0] ?? stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          window: stringFlag(parsed.flags, "window"),
+          status: stringFlag(parsed.flags, "status"),
+          limit: stringFlag(parsed.flags, "limit"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(formatLogsReport(result));
         }
         return EXIT_CODES.OK;
       }

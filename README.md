@@ -48,9 +48,10 @@ agenticos publish
 # 7. Pull an existing specialist (including unpublished draft if present)
 agenticos pull hk-grant-advisor
 
-# 8. Manage secrets, account, keys, specialists, tool probes, and 80/20 payout summary
+# 8. Manage secrets, logs, account, keys, specialists, tool probes, and 80/20 payout summary
 agenticos secrets set VENDOR_API_KEY --host api.vendor.example --value-env VENDOR_TOKEN
 agenticos secrets list
+agenticos logs --window 7d --status failed --limit 20
 agenticos whoami
 agenticos keys list
 agenticos list
@@ -159,6 +160,35 @@ agenticos secrets list
 # Delete a secret
 agenticos secrets delete VENDOR_API_KEY
 ```
+
+### `agenticos logs [slug]`
+
+Inspect anonymized run reliability, latency percentiles, channel mix, and coarse error categories without exposing consumer identities or raw prompts/outputs:
+
+```bash
+agenticos logs
+agenticos logs hk-grant-advisor --window 24h --status failed --limit 20
+agenticos logs --json
+```
+
+### Opt-in `ctx.fetch` in Sandboxed Functions
+
+Declare up to 4 bare public HTTPS hostnames in `allowedHosts` on a function entry inside `agenticos.specialist.json` to enable host-pinned `ctx.fetch(url, init)` inside the V8 isolate (direct `globalOutbound` remains `null`):
+
+```json
+{
+  "functions": [
+    {
+      "name": "get_fx_rate",
+      "description": "Fetch FX rate from Frankfurter API.",
+      "entry": "functions/fx.js",
+      "allowedHosts": ["api.frankfurter.app"]
+    }
+  ]
+}
+```
+
+Any secret saved via `agenticos secrets set` for a matching `--host` is injected automatically by the host bridge and scrubbed (`[REDACTED]`) from responses. Max 4 subrequests per invocation, `redirect: "manual"`, 32 KiB request body cap, 64 KiB response cap, 5s timeout.
 
 ### Local Tool Tunnel (`agenticos dev --tunnel`)
 
