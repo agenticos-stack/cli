@@ -23,7 +23,7 @@ Create, validate, test, run, and publish a specialist:
 # 1. Authenticate with your Partner API key or email OTP
 agenticos login --api-key "aosk_..." --verify
 
-# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool)
+# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app)
 agenticos init hk-grant-advisor --name "HK Grant Advisor" --category finance --template tool-api
 cd hk-grant-advisor
 
@@ -140,7 +140,7 @@ hk-grant-advisor/
 - `--dir <path>` — Target directory (defaults to `./<slug>`)
 - `--name <display-name>` — Human-readable specialist name
 - `--category <category>` — Marketplace category (defaults to `operations`)
-- `--template <name>` — Starter template: `basic` (default), `tool-api` (`http_get` tool + deterministic mock eval), `canvas-report` (HTML Canvas template + deliverable eval), or `function-tool` (sandboxed V8 isolate `functions/calculate.js` tool, zero network access)
+- `--template <name>` — Starter template: `basic` (default), `tool-api` (`http_get` tool + deterministic mock eval), `canvas-report` (HTML Canvas template + deliverable eval), `function-tool` (sandboxed V8 isolate `functions/calculate.js` tool, optional `allowedHosts` for `ctx.fetch`), or `mini-app` (self-contained `app/index.html` sidebar Mini-App)
 - `--force` — Overwrite an existing `agenticos.specialist.json`
 
 ### `agenticos secrets [list|set|delete]`
@@ -189,6 +189,8 @@ Declare up to 4 bare public HTTPS hostnames in `allowedHosts` on a function entr
 ```
 
 Any secret saved via `agenticos secrets set` for a matching `--host` is injected automatically by the host bridge and scrubbed (`[REDACTED]`) from responses. Max 4 subrequests per invocation, `redirect: "manual"`, 32 KiB request body cap, 64 KiB response cap, 5s timeout.
+
+**Zero-config TypeScript functions:** Function entries may use `.ts` or `.mts` (for example `functions/fx.ts`). `agenticos validate`, `agenticos dev`, and `agenticos publish` automatically transpile them to ESM `.js` / `.mjs` before secret scanning, enforcing the 32 KiB compiled cap, and uploading the bundle — no separate build script required.
 
 ### Local Tool Tunnel (`agenticos dev --tunnel`)
 
@@ -465,7 +467,8 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
 - `tools` — Array of specialist-owned tool names (strings) or structured objects:
   - `name` (required), `description` (required)
   - `endpoint` (optional URL), `method` (optional `"GET" | "POST" | "PUT" | "DELETE"`), `requiresConfirmation` (optional boolean)
-  - Note: For end-user accounts (Gmail, IMAP/SMTP, Google Drive), do **not** declare credentials or custom HTTP endpoints in `tools`. Opt into **user-owned Platform Tools** via `capabilities.email` / `capabilities.googleDrive` below. Users connect accounts once in AgenticOS Chat `/tools` and can toggle any connected Platform Tool on or off per specialist.
+  - `billing` (optional per-call token metering for partner-funded tools): `{ mode: "per_call", maxFeeTokens: 1..5000000, defaultFeeTokens?: 0..maxFeeTokens }`. Successful responses may return an optional `X-AgenticOS-Tool-Fee-Tokens: <int>` header clamped strictly to `0..maxFeeTokens` (for example `0` on cache hits; falls back to `defaultFeeTokens` when omitted and charges `0` on errors/timeouts). Tool fees settle from the user's single Token Wallet and earn partners **80%** (separate from the **20%** LLM compute share).
+  - Note: For end-user accounts (Gmail, IMAP/SMTP, Google Drive, Facebook Pages, Instagram Business, Meta Ads), do **not** declare credentials or custom HTTP endpoints in `tools`. Opt into **user-owned Platform Tools** via `capabilities.email` / `capabilities.googleDrive` / `capabilities.socialMedia` / `capabilities.metaAds` below. Users connect accounts once in AgenticOS Chat `/tools` and can toggle any connected Platform Tool on or off per specialist.
 - `memory` — 3-tier memory toggles matching `ConsumerAgentDO`:
   - `thread`: Per-conversation working memory
   - `longTerm`: Cross-session persistent user/workspace memory
@@ -482,6 +485,8 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
   - `reminders`: Enable scheduled reminders & recurring checks (`boolean`, defaults to `false`)
   - `email`: Opt into user-owned Platform Email tools (Gmail via Composio OAuth and/or user-configured IMAP/SMTP). Users manage connections once in `/tools` and toggle per specialist in chat. Specialists never receive credentials or tokens; external sends require locked per-message user approval and delete/trash/expunge remain disabled (`boolean`, defaults to `false`)
   - `googleDrive`: Opt into user-owned Platform Google Drive tools (file search, bounded 16 KB text preview, save documents under `/AgenticOS`). Delete and share actions remain disabled (`boolean`, defaults to `false`)
+  - `socialMedia`: Opt into user-owned Platform Facebook Pages & Instagram Business tools via Composio OAuth (read pages/posts/profiles/insights, stage drafts/containers, and publish with locked per-post user approval). Delete actions remain disabled (`boolean`, defaults to `false`)
+  - `metaAds`: Opt into user-owned Platform Meta Ads tools via Composio OAuth (read ad accounts/campaigns/insights, create `PAUSED` campaign drafts, and update/activate with locked per-action user approval). Delete and billing actions remain disabled (`boolean`, defaults to `false`)
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
 
 ### Website actions in embedded chat

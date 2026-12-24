@@ -1,4 +1,5 @@
 import { loadManifest, readContainedRegularFile, type SpecialistManifest } from "./manifest.js";
+import { compilePartnerFunctionSource, resolveCompiledFunctionEntry } from "./ts-function.js";
 
 /** Loaded skill file attached to a specialist bundle. */
 export type LoadedSkillFile = {
@@ -7,14 +8,28 @@ export type LoadedSkillFile = {
   content: string;
 };
 
-/** Loaded sandboxed JS/MJS function file attached to a specialist bundle. */
+/** Loaded sandboxed JS/MJS/TS function file attached to a specialist bundle (transpiled to JS). */
 export type LoadedFunctionFile = {
   name: string;
   description: string;
   entry: string;
+  sourceEntry?: string | undefined;
   parameters?: Record<string, unknown> | undefined;
   content: string;
+  transpiled?: boolean | undefined;
 };
+
+/** Rewrite `manifest.functions[].entry` from `.ts`/`.mts` to compiled `.js`/`.mjs` for bundles. */
+export function withCompiledFunctionEntries(manifest: SpecialistManifest): SpecialistManifest {
+  if (!manifest.functions || manifest.functions.length === 0) return manifest;
+  return {
+    ...manifest,
+    functions: manifest.functions.map((fn) => ({
+      ...fn,
+      entry: resolveCompiledFunctionEntry(fn.entry),
+    })),
+  };
+}
 
 /** Loaded self-contained Mini-App HTML file attached to a specialist bundle. */
 export type LoadedMiniAppFile = {
@@ -79,13 +94,16 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     };
   });
   const functions: LoadedFunctionFile[] = (loaded.manifest.functions ?? []).map((fn) => {
-    const content = readContainedRegularFile(loaded.rootDir, fn.entry, "function");
+    const rawContent = readContainedRegularFile(loaded.rootDir, fn.entry, "function");
+    const compiled = compilePartnerFunctionSource(rawContent, fn.entry);
     return {
       name: fn.name,
       description: fn.description,
-      entry: fn.entry,
+      entry: compiled.compiledEntry,
+      sourceEntry: compiled.sourceEntry,
       ...(fn.parameters ? { parameters: fn.parameters } : {}),
-      content,
+      content: compiled.code,
+      transpiled: compiled.transpiled,
     };
   });
   const miniApp: LoadedMiniAppFile | undefined = loaded.manifest.miniApp

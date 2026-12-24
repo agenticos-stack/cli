@@ -10,6 +10,7 @@ import {
   type SpecialistManifest,
 } from "../manifest.js";
 import { scanFilesForSecurityIssues, type SecurityFinding } from "../security.js";
+import { compilePartnerFunctionSource, resolveCompiledFunctionEntry } from "../ts-function.js";
 import { evalSuiteSchema } from "./eval.js";
 
 /** Options for `agenticos validate`. */
@@ -400,6 +401,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     loaded.manifest.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)),
   );
   const seenFnNames = new Set<string>();
+  const seenCompiledEntries = new Set<string>();
   for (const fn of loaded.manifest.functions ?? []) {
     if (seenFnNames.has(fn.name)) {
       errors.push(`Duplicate function name "${fn.name}" in manifest.`);
@@ -407,6 +409,14 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       errors.push(`Function "${fn.name}" collides with a declared tool of the same name.`);
     }
     seenFnNames.add(fn.name);
+
+    const compiledEntry = resolveCompiledFunctionEntry(fn.entry);
+    if (seenCompiledEntries.has(compiledEntry)) {
+      errors.push(
+        `Duplicate compiled function entry "${compiledEntry}" (from "${fn.entry}"). Rename or remove the conflicting file.`,
+      );
+    }
+    seenCompiledEntries.add(compiledEntry);
 
     if (fn.allowedHosts && fn.allowedHosts.length > 0) {
       if (fn.allowedHosts.length > 4) {
@@ -458,19 +468,35 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
 
     const fnContent = tryReadContainedFile(loaded.rootDir, fn.entry, "function", errors);
     if (fnContent !== null) {
-      const fnBytes = Buffer.byteLength(fnContent, "utf8");
-      if (fnBytes === 0 || fnBytes > 32_768) {
-        errors.push(
-          `Function "${fn.name}" (${fn.entry}) must be between 1 and 32768 bytes (got ${fnBytes}).`,
-        );
-      }
-      if (!/\bexport\s+(?:default\b|(?:async\s+)?function\s+run\b|const\s+run\b)/.test(fnContent)) {
-        errors.push(
-          `Function "${fn.name}" (${fn.entry}) must export a default function or named run(input) function.`,
-        );
-      }
       filesChecked.push(fn.entry);
       filesToScan.push({ file: fn.entry, content: fnContent });
+      try {
+        const compiled = compilePartnerFunctionSource(fnContent, fn.entry);
+        const fnBytes = Buffer.byteLength(compiled.code, "utf8");
+        if (fnBytes === 0 || fnBytes > 32_768) {
+          errors.push(
+            `Function "${fn.name}" (${compiled.compiledEntry}) must be between 1 and 32768 bytes after compilation (got ${fnBytes}).`,
+          );
+        }
+        if (
+          !/\bexport\s+(?:default\b|(?:async\s+)?function\s+run\b|const\s+run\b)/.test(
+            compiled.code,
+          )
+        ) {
+          errors.push(
+            `Function "${fn.name}" (${fn.entry}) must export a default function or named run(input) function.`,
+          );
+        }
+        if (compiled.transpiled) {
+          filesToScan.push({ file: compiled.compiledEntry, content: compiled.code });
+        }
+      } catch (err) {
+        errors.push(
+          err instanceof Error
+            ? err.message
+            : `Failed to compile function "${fn.name}" (${fn.entry}).`,
+        );
+      }
     }
   }
 

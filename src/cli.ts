@@ -201,7 +201,7 @@ export function cliHelpText(): string {
     "  whoami                 Verify stored credentials and display active partner identity",
     "  logout                 Remove stored local Partner CLI credentials",
     "  keys [list|create|revoke]  Manage scoped aosk_ Partner API keys",
-    "  init <slug>            Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool)",
+    "  init <slug>            Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app)",
     "  validate               Validate manifest, files, functions, tool SSRF rules, bundle size, and security",
     "  eval                   Execute specialist eval suite (--live [--judge] [--trace])",
     "  dev                    Start Dev Console UI (/), hot-reload, /trace, /chat & MCP (/mcp) (--cloud/--offline, --tunnel)",
