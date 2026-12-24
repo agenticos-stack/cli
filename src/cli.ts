@@ -383,8 +383,12 @@ export async function runCli(
         if (parsed.json) {
           writeJson({ ok: true, command, ...result });
         } else {
+          const tip =
+            rawTemplate === "tool-api"
+              ? 'Tip: Protect paid/private tool endpoints with constant-time Bearer auth and register a host-pinned secret via "agenticos secrets set <NAME> --host <hostname> --value-env <ENV>".\n'
+              : "";
           io.stdout(
-            `Initialized specialist "${result.slug}" in ${result.rootDir}\nFiles:\n  - ${result.filesCreated.join("\n  - ")}\n`,
+            `Initialized specialist "${result.slug}" in ${result.rootDir}\nFiles:\n  - ${result.filesCreated.join("\n  - ")}\n${tip}`,
           );
         }
         return EXIT_CODES.OK;
@@ -402,8 +406,10 @@ export async function runCli(
         if (parsed.json) {
           writeJson({ ok: true, command, ...result });
         } else {
+          const warningsBlock =
+            result.warnings.length > 0 ? `Warnings:\n  - ${result.warnings.join("\n  - ")}\n` : "";
           io.stdout(
-            `Valid specialist "${result.manifest?.slug}" (${result.filesChecked.length} files checked, 0 security findings)\n`,
+            `Valid specialist "${result.manifest?.slug}" (${result.filesChecked.length} files checked, 0 security findings)\n${warningsBlock}`,
           );
         }
         return EXIT_CODES.OK;
@@ -558,19 +564,23 @@ export async function runCli(
           env,
           fetchImpl,
         });
+        const warningsBlock =
+          result.warnings && result.warnings.length > 0
+            ? `Warnings:\n  - ${result.warnings.join("\n  - ")}\n`
+            : "";
         if (parsed.json) {
           writeJson({ ok: true, command, ...result });
         } else if (result.dryRun) {
           io.stdout(
-            `Dry-run bundle verified for "${result.slug}" (${result.fileCount} files, ${result.totalBytes} bytes)\nSHA-256: ${result.bundleSha256}\n`,
+            `Dry-run bundle verified for "${result.slug}" (${result.fileCount} files, ${result.totalBytes} bytes)\nSHA-256: ${result.bundleSha256}\n${warningsBlock}`,
           );
         } else if (result.draft) {
           io.stdout(
-            `Saved draft "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n`,
+            `Saved draft "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n${warningsBlock}`,
           );
         } else {
           io.stdout(
-            `Published "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n`,
+            `Published "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n${warningsBlock}`,
           );
         }
         return EXIT_CODES.OK;

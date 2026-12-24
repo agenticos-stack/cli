@@ -16,6 +16,15 @@ export type LoadedFunctionFile = {
   content: string;
 };
 
+/** Loaded self-contained Mini-App HTML file attached to a specialist bundle. */
+export type LoadedMiniAppFile = {
+  title: string;
+  titleZh?: string | undefined;
+  entry: string;
+  autoOpen?: boolean | undefined;
+  content: string;
+};
+
 /** Fully loaded specialist files from disk. */
 export type LoadedSpecialistBundle = {
   manifestPath: string;
@@ -27,6 +36,7 @@ export type LoadedSpecialistBundle = {
   knowledge: LoadedSkillFile[];
   templates: LoadedSkillFile[];
   functions: LoadedFunctionFile[];
+  miniApp?: LoadedMiniAppFile | undefined;
   evalsContent: string;
 };
 
@@ -78,6 +88,17 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
       content,
     };
   });
+  const miniApp: LoadedMiniAppFile | undefined = loaded.manifest.miniApp
+    ? {
+        title: loaded.manifest.miniApp.title,
+        ...(loaded.manifest.miniApp.titleZh ? { titleZh: loaded.manifest.miniApp.titleZh } : {}),
+        entry: loaded.manifest.miniApp.entry,
+        ...(loaded.manifest.miniApp.autoOpen !== undefined
+          ? { autoOpen: loaded.manifest.miniApp.autoOpen }
+          : {}),
+        content: readContainedRegularFile(loaded.rootDir, loaded.manifest.miniApp.entry, "miniApp"),
+      }
+    : undefined;
   const evalsContent = readContainedRegularFile(
     loaded.rootDir,
     loaded.manifest.evalsFile,
@@ -94,6 +115,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     knowledge,
     templates,
     functions,
+    ...(miniApp ? { miniApp } : {}),
     evalsContent,
   };
 }

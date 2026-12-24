@@ -62,6 +62,7 @@ export type PublishCommandResult = {
   submissionId?: string | undefined;
   status: string;
   previewUrl?: string | undefined;
+  warnings?: string[] | undefined;
   evalSummary: SpecialistBundlePayload["evalSummary"];
   payloadPreview?: SpecialistBundlePayload | undefined;
 };
@@ -157,6 +158,7 @@ export function buildSpecialistBundle(
     ...loaded.knowledge.map((kb) => ({ path: kb.path, content: kb.content })),
     ...loaded.templates.map((tpl) => ({ path: tpl.path, content: tpl.content })),
     ...loaded.functions.map((fn) => ({ path: fn.entry, content: fn.content })),
+    ...(loaded.miniApp ? [{ path: loaded.miniApp.entry, content: loaded.miniApp.content }] : []),
     { path: loaded.manifest.evalsFile, content: loaded.evalsContent },
   ];
 
@@ -244,6 +246,7 @@ export async function publishCommand(
   }
 
   const { bundle, bundleSha256, totalBytes } = buildSpecialistBundle(options.dir, evalResult);
+  const warningsField = validation.warnings.length > 0 ? { warnings: validation.warnings } : {};
 
   if (options.dryRun) {
     return {
@@ -254,6 +257,7 @@ export async function publishCommand(
       fileCount: bundle.files.length,
       totalBytes,
       status: "dry_run",
+      ...warningsField,
       evalSummary: bundle.evalSummary,
       payloadPreview: bundle,
     };
@@ -355,6 +359,7 @@ export async function publishCommand(
       specialistId,
       status: "draft",
       previewUrl,
+      ...warningsField,
       evalSummary: bundle.evalSummary,
     };
   }
@@ -433,6 +438,7 @@ export async function publishCommand(
     ...(submissionId ? { submissionId } : {}),
     status: finalStatus,
     previewUrl,
+    ...warningsField,
     evalSummary: bundle.evalSummary,
   };
 }
