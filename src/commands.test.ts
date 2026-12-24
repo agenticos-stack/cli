@@ -19,6 +19,7 @@ import { evalCommand } from "./commands/eval.js";
 import { INIT_TEMPLATES, initCommand } from "./commands/init.js";
 import { listCommand } from "./commands/list.js";
 import { loginCommand } from "./commands/login.js";
+import { formatLogsReport } from "./commands/logs.js";
 import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
 import { pullCommand } from "./commands/pull.js";
 import { parseExpiresHours, previewCommand } from "./commands/preview.js";
@@ -1520,6 +1521,60 @@ describe("partner-cli commands & end-to-end workflows", () => {
       email: true,
       googleDrive: true,
     });
+  });
+
+  it("validates socialMedia and metaAds capability flags in specialist manifests", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, "prompt.md"),
+      "You are a Hong Kong social media and Meta Ads specialist who reads insights first, stages drafts and PAUSED campaigns, and requires owner approval before publishing or spending.",
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "evals.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [
+          {
+            id: "basic",
+            name: "basic",
+            input: "Plan posts",
+            assert: { contains: ["post"] },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        slug: "meta-social-bot",
+        roleId: "meta-social-bot",
+        name: "Meta Social Bot",
+        category: "marketing",
+        summary: "Drafts FB/IG posts and PAUSED Meta Ads.",
+        promptFile: "prompt.md",
+        skills: [],
+        tools: [],
+        memory: { thread: true, longTerm: true, bundle: true },
+        evalsFile: "evals.json",
+        capabilities: {
+          memory: true,
+          webBrowsing: false,
+          interactiveCanvas: true,
+          fileReading: false,
+          socialMedia: true,
+          metaAds: true,
+        },
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+      }),
+      "utf8",
+    );
+    const result = await validateCommand({ dir });
+    expect(result.errors).toEqual([]);
+    expect(result.valid).toBe(true);
+    expect(result.manifest?.capabilities?.socialMedia).toBe(true);
+    expect(result.manifest?.capabilities?.metaAds).toBe(true);
   });
 
   it("validates manifests with localized EN and zhHk starterPrompts", async () => {
@@ -3396,5 +3451,316 @@ describe("previewCommand and CLI preview subcommands", () => {
 
     const dryRun = await publishCommand({ dir, dryRun: true });
     expect(dryRun.warnings).toEqual(validated.warnings);
+  });
+
+  it("validates tools[].billing bounds and preserves billing in deterministic publish bundles", async () => {
+    const dir = makeTempDir("aos-tool-billing-");
+    initCommand({ slug: "tool-billing-bot", targetDir: dir, template: "tool-api" });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      tools: Array<Record<string, unknown>>;
+    };
+
+    // Valid billing block survives validate + bundle
+    baseManifest.tools[0]!.billing = {
+      mode: "per_call",
+      maxFeeTokens: 150_000,
+      defaultFeeTokens: 50_000,
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(baseManifest, null, 2)}\n`, "utf8");
+    expect(validateCommand({ dir }).valid).toBe(true);
+    const bundled = buildSpecialistBundle(dir, {
+      passed: true,
+      passRate: 1,
+      threshold: 0.9,
+      total: 1,
+      passedCount: 1,
+      failedCount: 0,
+      results: [],
+    });
+    expect(bundled.bundle.manifest.tools[0]).toMatchObject({
+      billing: { mode: "per_call", maxFeeTokens: 150_000, defaultFeeTokens: 50_000 },
+    });
+
+    // defaultFeeTokens > maxFeeTokens rejected
+    baseManifest.tools[0]!.billing = {
+      mode: "per_call",
+      maxFeeTokens: 50_000,
+      defaultFeeTokens: 100_000,
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(baseManifest, null, 2)}\n`, "utf8");
+    expect(() => validateCommand({ dir })).toThrow(/defaultFeeTokens/i);
+
+    // maxFeeTokens > 5_000_000 rejected
+    baseManifest.tools[0]!.billing = { mode: "per_call", maxFeeTokens: 6_000_000 };
+    writeFileSync(manifestPath, `${JSON.stringify(baseManifest, null, 2)}\n`, "utf8");
+    expect(() => validateCommand({ dir })).toThrow();
+  });
+
+  it("scaffolds --template mini-app with app/index.html and roundtrips via pull", async () => {
+    const dir = makeTempDir("mini-app-init");
+    const initRes = initCommand({
+      slug: "mini-calc",
+      name: "Mini Calc",
+      targetDir: dir,
+      template: "mini-app",
+    });
+    expect(initRes.filesCreated).toContain("app/index.html");
+    expect(initRes.manifest.miniApp?.entry).toBe("app/index.html");
+    expect(validateCommand({ dir }).valid).toBe(true);
+    const evalRes = await evalCommand({ dir });
+    expect(evalRes.passed).toBe(true);
+    const dryRun = await publishCommand({ dir, dryRun: true });
+    expect(dryRun.dryRun).toBe(true);
+
+    const miniHtml = readFileSync(join(dir, "app/index.html"), "utf8");
+    expect(miniHtml).not.toMatch(/\blocalStorage\b|\bsessionStorage\b|\bwindow\.open\b/);
+
+    const pullDir = makeTempDir("mini-app-pull");
+    const pulled = await pullCommand({
+      slug: "mini-calc",
+      dir: pullDir,
+      force: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_test_1234",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialistId: "spec_mini_1",
+              slug: "mini-calc",
+              roleId: "mini-calc",
+              name: "Mini Calc",
+              status: "draft",
+              hasUnpublishedDraft: true,
+              manifest: initRes.manifest,
+              files: [
+                {
+                  path: "prompts/system.md",
+                  content: readFileSync(join(dir, "prompts/system.md"), "utf8"),
+                },
+                {
+                  path: "skills/checklist.md",
+                  content: readFileSync(join(dir, "skills/checklist.md"), "utf8"),
+                },
+                { path: "app/index.html", content: miniHtml },
+                {
+                  path: "evals/smoke.json",
+                  content: readFileSync(join(dir, "evals/smoke.json"), "utf8"),
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    expect(pulled.manifest.miniApp?.entry).toBe("app/index.html");
+    expect(pulled.filesWritten).toContain("app/index.html");
+    expect(readFileSync(join(pullDir, "app/index.html"), "utf8")).toBe(miniHtml);
+  });
+
+  it("accepts valid optional listing metadata and rejects invalid pairedSlugs or unknown keys", async () => {
+    const dir = makeTempDir("aos-cli-listing-");
+    const initCode = await runCli(["init", "listing-bot", "--dir", dir], {
+      io: { stdout: () => {}, stderr: () => {} },
+    });
+    expect(initCode).toBe(EXIT_CODES.OK);
+
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const base = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    base.listing = {
+      searchAliases: ["onboarding drill", "新人入職訓練"],
+      pairedSlugs: ["hr-ops", "hk-hr-employment-advisor"],
+      en: {
+        metaTitle: "Listing Bot | AgenticOS",
+        metaDescription: "Self-serve SEO listing metadata.",
+        outputLabel: "Day-1 drill & SOP",
+        cardLabel: "Onboarding",
+        workedExample: {
+          job: "Build a cafe drill",
+          prompt: "Draft a 4-item cafe drill.",
+          summary: "Covers allergies and opening order.",
+          source: "Fictional handbook notes.",
+          result: "4-item drill built.",
+          exception: "Training reference only.",
+          check: "Verify against shop rules.",
+          steps: [
+            ["Extract rules", "Identify Red Lines."],
+            ["Generate drill", "Build interactive cards."],
+          ],
+        },
+        faqs: [{ q: "Do hires need accounts?", a: "No sign-in needed for standard links." }],
+      },
+      zhHk: {
+        outputLabel: "入職演練與守則",
+        cardLabel: "入職演練",
+      },
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(base, null, 2)}\n`, "utf8");
+    expect(validateCommand({ dir }).valid).toBe(true);
+
+    const bad = structuredClone(base) as { listing: Record<string, unknown> };
+    bad.listing.pairedSlugs = ["INVALID SLUG"];
+    bad.listing.extraKey = true;
+    writeFileSync(manifestPath, `${JSON.stringify(bad, null, 2)}\n`, "utf8");
+    expect(() => validateCommand({ dir })).toThrow(/pairedSlugs|Unrecognized/i);
+  });
+
+  it("auto-transpiles zero-config TypeScript functions/*.ts during validate and bundle", async () => {
+    const dir = makeTempDir("aos-ts-fn-");
+    initCommand({
+      slug: "ts-fn-bot",
+      name: "TS Fn Bot",
+      targetDir: dir,
+      template: "function-tool",
+    });
+
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      functions: Array<{ name: string; description: string; entry: string }>;
+    };
+    const tsSource = [
+      `import type { Foo } from "./missing-type-only.js";`,
+      `interface QuoteInput { amount: number; rate: number; }`,
+      `enum RoundMode { HalfUp = 1 }`,
+      `export default async function run(args: QuoteInput): Promise<{ total: number; mode: number }> {`,
+      `  const unused = null as unknown as Foo | null;`,
+      `  void unused;`,
+      `  return { total: Math.round(args.amount * args.rate * 100) / 100, mode: RoundMode.HalfUp };`,
+      `}`,
+    ].join("\n");
+    writeFileSync(join(dir, "functions/quote.ts"), tsSource, "utf8");
+    manifest.functions = [
+      {
+        name: "quote_ts",
+        description: "Calculate FX quote in TypeScript.",
+        entry: "functions/quote.ts",
+      },
+    ];
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+    const validation = validateCommand({ dir });
+    expect(validation.errors).toEqual([]);
+    expect(validation.valid).toBe(true);
+    expect(validation.filesChecked).toContain("functions/quote.ts");
+
+    const evalRes = await evalCommand({ dir });
+    expect(evalRes.passed).toBe(true);
+    const packed = buildSpecialistBundle(dir, evalRes);
+    expect(packed.bundle.manifest.functions?.[0]?.entry).toBe("functions/quote.js");
+    const bundledFn = packed.bundle.files.find((f) => f.path === "functions/quote.js");
+    expect(bundledFn).toBeDefined();
+    expect(bundledFn?.content).not.toContain("interface QuoteInput");
+    expect(bundledFn?.content).not.toContain(": QuoteInput");
+    expect(bundledFn?.content).not.toContain("as unknown as Foo");
+    expect(bundledFn?.content).toContain("export default async function run");
+    expect(packed.bundle.files.some((f) => f.path === "functions/quote.ts")).toBe(false);
+
+    const dryRun = await publishCommand({ dir, dryRun: true });
+    expect(dryRun.dryRun).toBe(true);
+
+    // Reject duplicate compiled entry (functions/quote.ts + functions/quote.js)
+    writeFileSync(
+      join(dir, "functions/quote.js"),
+      "export default () => ({ total: 0 });\n",
+      "utf8",
+    );
+    manifest.functions.push({
+      name: "quote_js",
+      description: "Collides with compiled quote.ts",
+      entry: "functions/quote.js",
+    });
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    const collision = validateCommand({ dir });
+    expect(collision.valid).toBe(false);
+    expect(collision.errors.some((e) => /Duplicate compiled function entry/i.test(e))).toBe(true);
+
+    // Reject secret inside .ts source
+    manifest.functions = [
+      {
+        name: "secret_ts",
+        description: "Embedded secret check",
+        entry: "functions/quote.ts",
+      },
+    ];
+    writeFileSync(
+      join(dir, "functions/quote.ts"),
+      `export default function run(a: string): string { return "sk-live-1234567890abcdef" + a; }\n`,
+      "utf8",
+    );
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    const secretCheck = validateCommand({ dir });
+    expect(secretCheck.valid).toBe(false);
+    expect(secretCheck.findings.length).toBeGreaterThan(0);
+
+    // Reject >32 KiB compiled JS output
+    writeFileSync(
+      join(dir, "functions/quote.ts"),
+      `export default function run(): string { return "${"x".repeat(33_000)}"; }\n`,
+      "utf8",
+    );
+    const oversized = validateCommand({ dir });
+    expect(oversized.valid).toBe(false);
+    expect(oversized.errors.some((e) => /32768 bytes/.test(e))).toBe(true);
+
+    // Reject invalid TypeScript syntax
+    writeFileSync(
+      join(dir, "functions/quote.ts"),
+      `export default function run( { broken syntax :::\n`,
+      "utf8",
+    );
+    const syntaxErr = validateCommand({ dir });
+    expect(syntaxErr.valid).toBe(false);
+    expect(syntaxErr.errors.some((e) => /Failed to transpile/i.test(e))).toBe(true);
+  });
+
+  it("formats per-tool and per-function reliability metrics in logs output", () => {
+    const output = formatLogsReport({
+      specialistId: "spec_1",
+      slug: "fx-advisor",
+      summary: {
+        window: "7d",
+        totalRuns: 5,
+        doneRuns: 4,
+        failedRuns: 1,
+        successRate: 80,
+        p50LatencyMs: 900,
+        p95LatencyMs: 4200,
+        avgWeightedTokens: 5100,
+        byChannel: { chat: 3, mcp: 1, guest: 1 },
+        topErrors: [{ category: "timeout", count: 1 }],
+        toolMetrics: [
+          {
+            toolName: "quote_fx",
+            toolKind: "function",
+            totalCalls: 4,
+            okCalls: 4,
+            failedCalls: 0,
+            successRate: 100,
+            p50LatencyMs: 250,
+            p95LatencyMs: 390,
+            topErrorCategory: null,
+          },
+          {
+            toolName: "lookup_fee",
+            toolKind: "tool",
+            totalCalls: 2,
+            okCalls: 1,
+            failedCalls: 1,
+            successRate: 50,
+            p50LatencyMs: 1100,
+            p95LatencyMs: 5000,
+            topErrorCategory: "timeout",
+          },
+        ],
+      },
+      runs: [],
+    });
+    expect(output).toContain("Tools & functions:");
+    expect(output).toContain("quote_fx [function]  calls=4  ok=100%  p50=250ms  p95=390ms");
+    expect(output).toContain(
+      "lookup_fee [tool]  calls=2  ok=50%  p50=1100ms  p95=5000ms  err=timeout",
+    );
   });
 });

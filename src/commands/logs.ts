@@ -18,6 +18,18 @@ export type SpecialistLogEntry = {
   completedAt: number | null;
 };
 
+export type SpecialistToolMetric = {
+  toolName: string;
+  toolKind: "function" | "tool";
+  totalCalls: number;
+  okCalls: number;
+  failedCalls: number;
+  successRate: number;
+  p50LatencyMs: number | null;
+  p95LatencyMs: number | null;
+  topErrorCategory: string | null;
+};
+
 export type SpecialistLogsSummary = {
   window: LogsWindow;
   totalRuns: number;
@@ -29,6 +41,7 @@ export type SpecialistLogsSummary = {
   avgWeightedTokens: number;
   byChannel: { chat: number; mcp: number; guest: number };
   topErrors: Array<{ category: string; count: number }>;
+  toolMetrics?: SpecialistToolMetric[] | undefined;
 };
 
 export type LogsCommandOptions = ConfigLocationOptions & {
@@ -138,6 +151,17 @@ export function formatLogsReport(result: LogsCommandResult): string {
     lines.push(
       `Top errors: ${summary.topErrors.map((e) => `${e.category} (${e.count})`).join(", ")}`,
     );
+  }
+  if (summary.toolMetrics && summary.toolMetrics.length > 0) {
+    lines.push("", "Tools & functions:");
+    for (const metric of summary.toolMetrics) {
+      const p50 = metric.p50LatencyMs !== null ? `${metric.p50LatencyMs}ms` : "-";
+      const p95 = metric.p95LatencyMs !== null ? `${metric.p95LatencyMs}ms` : "-";
+      const err = metric.topErrorCategory ? `  err=${metric.topErrorCategory}` : "";
+      lines.push(
+        `  ${metric.toolName} [${metric.toolKind}]  calls=${metric.totalCalls}  ok=${metric.successRate}%  p50=${p50}  p95=${p95}${err}`,
+      );
+    }
   }
   if (runs.length === 0) {
     lines.push("", "No runs matched in this window.");

@@ -94,6 +94,17 @@ export const safeRelativePathSchema = z
   );
 
 /** External or built-in tool declaration for a specialist manifest. */
+export const specialistToolBillingSchema = z
+  .strictObject({
+    mode: z.literal("per_call"),
+    maxFeeTokens: z.int().min(1).max(5_000_000),
+    defaultFeeTokens: z.int().min(0).max(5_000_000).optional(),
+  })
+  .refine(
+    (b) => b.defaultFeeTokens === undefined || b.defaultFeeTokens <= b.maxFeeTokens,
+    "defaultFeeTokens cannot exceed maxFeeTokens",
+  );
+
 export const specialistToolSchema = z.union([
   z.string().trim().min(1).max(64),
   z.strictObject({
@@ -104,11 +115,12 @@ export const specialistToolSchema = z.union([
     method: z.enum(["GET", "POST", "PUT", "DELETE"]).optional(),
     parameters: z.record(z.string(), z.unknown()).optional(),
     requiresConfirmation: z.boolean().optional(),
+    billing: specialistToolBillingSchema.optional(),
   }),
 ]);
 export type SpecialistTool = z.infer<typeof specialistToolSchema>;
 
-/** Sandboxed V8 isolate JS/MJS function declaration (zero direct network; optional host-pinned ctx.fetch). */
+/** Sandboxed V8 isolate JS/MJS/TS function declaration (zero direct network; optional host-pinned ctx.fetch). */
 export const specialistFunctionSchema = z.strictObject({
   name: z
     .string()
@@ -118,8 +130,8 @@ export const specialistFunctionSchema = z.strictObject({
     .regex(/^[a-zA-Z0-9_-]{1,64}$/, "Function name must be alphanumeric, '_' or '-'"),
   description: z.string().trim().min(1).max(300),
   entry: safeRelativePathSchema.refine(
-    (value) => /^functions\/[a-zA-Z0-9._/-]+\.(?:js|mjs)$/.test(value),
-    "Function entry must be a .js or .mjs file under functions/ (compile TypeScript to .js first)",
+    (value) => /^functions\/[a-zA-Z0-9._/-]+\.(?:js|mjs|ts|mts)$/.test(value),
+    "Function entry must be a .js, .mjs, .ts, or .mts file under functions/",
   ),
   parameters: z.record(z.string(), z.unknown()).optional(),
   allowedHosts: z.array(z.string().trim().min(1).max(255)).max(4).optional(),
@@ -197,6 +209,8 @@ export const specialistCapabilitiesSchema = z.strictObject({
   reminders: z.boolean().optional(),
   email: z.boolean().optional(),
   googleDrive: z.boolean().optional(),
+  socialMedia: z.boolean().optional(),
+  metaAds: z.boolean().optional(),
 });
 export type SpecialistCapabilities = z.infer<typeof specialistCapabilitiesSchema>;
 
@@ -334,6 +348,60 @@ export const specialistPricingSchema = z
   });
 export type SpecialistPricing = z.infer<typeof specialistPricingSchema>;
 
+/** Optional public marketplace listing metadata for self-serve SEO, worked examples & discovery. */
+export const specialistListingWorkedExampleSchema = z.strictObject({
+  job: z.string().trim().min(1).max(140),
+  prompt: z.string().trim().min(1).max(600),
+  summary: z.string().trim().min(1).max(320),
+  source: z.string().trim().min(1).max(500),
+  result: z.string().trim().min(1).max(600),
+  exception: z.string().trim().min(1).max(320),
+  check: z.string().trim().min(1).max(320),
+  context: z.string().trim().min(1).max(320).optional(),
+  steps: z
+    .array(z.tuple([z.string().trim().min(1).max(80), z.string().trim().min(1).max(260)]))
+    .min(2)
+    .max(3)
+    .optional(),
+});
+export type SpecialistListingWorkedExample = z.infer<typeof specialistListingWorkedExampleSchema>;
+
+export const specialistListingLocaleSchema = z.strictObject({
+  metaTitle: z.string().trim().min(1).max(120).optional(),
+  metaDescription: z.string().trim().min(1).max(220).optional(),
+  outputLabel: z.string().trim().min(1).max(80).optional(),
+  cardLabel: z.string().trim().min(1).max(32).optional(),
+  workedExample: specialistListingWorkedExampleSchema.optional(),
+  faqs: z
+    .array(
+      z.strictObject({
+        q: z.string().trim().min(1).max(160),
+        a: z.string().trim().min(1).max(420),
+      }),
+    )
+    .max(4)
+    .optional(),
+});
+export type SpecialistListingLocale = z.infer<typeof specialistListingLocaleSchema>;
+
+export const specialistListingSchema = z.strictObject({
+  searchAliases: z.array(z.string().trim().min(1).max(60)).max(10).optional(),
+  pairedSlugs: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(2)
+        .max(64)
+        .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "pairedSlugs must be lowercase kebab-case"),
+    )
+    .max(3)
+    .optional(),
+  en: specialistListingLocaleSchema.optional(),
+  zhHk: specialistListingLocaleSchema.optional(),
+});
+export type SpecialistListing = z.infer<typeof specialistListingSchema>;
+
 /** Zod schema for `agenticos.specialist.json`. */
 export const specialistManifestSchema = z
   .strictObject({
@@ -374,6 +442,7 @@ export const specialistManifestSchema = z
     canvas: specialistCanvasSchema.optional(),
     imageReview: specialistImageReviewSchema.optional(),
     starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
+    listing: specialistListingSchema.optional(),
     locales: z
       .strictObject({
         en: z

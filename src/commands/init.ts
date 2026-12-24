@@ -11,7 +11,13 @@ const slugSchema = z
   .max(64)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Slug must be lowercase kebab-case (e.g. hk-grant-advisor)");
 
-export const INIT_TEMPLATES = ["basic", "tool-api", "canvas-report", "function-tool"] as const;
+export const INIT_TEMPLATES = [
+  "basic",
+  "tool-api",
+  "canvas-report",
+  "function-tool",
+  "mini-app",
+] as const;
 export type InitTemplate = (typeof INIT_TEMPLATES)[number];
 
 /** Options for `agenticos init`. */
@@ -219,6 +225,17 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
         },
       },
     ];
+  } else if (template === "mini-app") {
+    manifest.miniApp = {
+      title: `${name} Tool`,
+      entry: "app/index.html",
+      autoOpen: true,
+    };
+    manifest.capabilities = {
+      memory: true,
+      interactiveCanvas: true,
+      actionCards: true,
+    };
   }
 
   const promptMarkdown = [
@@ -250,8 +267,16 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
               "## Sandboxed Functions",
               "- Always call `calculate_quote` instead of doing mental arithmetic for quote totals, discounts, or tax.",
               "- Functions run inside a network-isolated V8 sandbox with JSON-only input and output.",
+              '- Optional: add `allowedHosts: ["api.frankfurter.dev"]` to opt into host-pinned `ctx.fetch(url, init)` with vault secret injection.',
             ]
-          : []),
+          : template === "mini-app"
+            ? [
+                "",
+                "## Bundled Mini-App",
+                "- Pair your chat guidance with the bundled interactive sidebar app (`app/index.html`).",
+                "- Never embed external CDN scripts, hardcoded secrets, `localStorage`, `sessionStorage`, or `window.open` inside `app/index.html`.",
+              ]
+            : []),
     "",
     "## Deliverable Format",
     "1. Provide an executive summary of the recommendation.",
@@ -289,6 +314,49 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     `    <h1>${name}</h1>`,
     '    <p class="summary">Replace this summary with verified findings.</p>',
     "  </article>",
+    "</body>",
+    "</html>",
+    "",
+  ].join("\n");
+
+  const miniAppHtml = [
+    "<!doctype html>",
+    '<html lang="en">',
+    "<head>",
+    '  <meta charset="utf-8" />',
+    '  <meta name="viewport" content="width=device-width, initial-scale=1" />',
+    `  <title>${name} Tool</title>`,
+    "  <style>",
+    "    :root { font-family: system-ui, -apple-system, sans-serif; color: #16181d; background: #f8f8f5; }",
+    "    body { margin: 0; padding: 16px; }",
+    "    .card { max-width: 480px; margin: 0 auto; background: #fff; border: 1px solid #e2e4e9; border-radius: 10px; padding: 16px; }",
+    "    h1 { margin: 0 0 6px; font-size: 16px; }",
+    "    p { margin: 0 0 12px; font-size: 13px; color: #475467; }",
+    "    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; margin-bottom: 10px; }",
+    "    input { padding: 8px 10px; border: 1px solid #d0d5dd; border-radius: 6px; font-size: 13px; }",
+    "    button { width: 100%; padding: 9px 12px; border: 0; border-radius: 6px; background: #16181d; color: #fff; font-weight: 600; cursor: pointer; }",
+    "    .result { margin-top: 12px; padding: 10px; border-radius: 6px; background: #f2f4f7; font-family: ui-monospace, monospace; font-size: 13px; }",
+    "  </style>",
+    "</head>",
+    "<body>",
+    '  <main class="card">',
+    `    <h1>${name}</h1>`,
+    "    <p>Self-contained interactive sidebar tool bundled with this specialist.</p>",
+    '    <label>Unit Price <input id="price" type="number" min="0" step="0.01" value="100" /></label>',
+    '    <label>Quantity <input id="qty" type="number" min="1" step="1" value="3" /></label>',
+    '    <button id="calc" type="button">Calculate Estimate</button>',
+    '    <div id="out" class="result">Total: 300.00</div>',
+    "  </main>",
+    "  <script>",
+    '    const priceEl = document.getElementById("price");',
+    '    const qtyEl = document.getElementById("qty");',
+    '    const outEl = document.getElementById("out");',
+    '    document.getElementById("calc").addEventListener("click", () => {',
+    "      const price = Number(priceEl.value) || 0;",
+    "      const qty = Number(qtyEl.value) || 0;",
+    '      outEl.textContent = "Total: " + (price * qty).toFixed(2);',
+    "    });",
+    "  </script>",
     "</body>",
     "</html>",
     "",
@@ -406,7 +474,9 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     const fnCode = [
       "/**",
       " * Sandboxed specialist function executed inside a Cloudflare Dynamic Worker isolate.",
-      " * Network access is disabled (globalOutbound: null); return JSON-serializable data only.",
+      " * Direct network access is disabled (globalOutbound: null); return JSON-serializable data only.",
+      ' * Optional: declare allowedHosts (e.g. ["api.frankfurter.dev"]) in agenticos.specialist.json',
+      " * to opt into host-pinned ctx.fetch(url, init) with automatic vault secret injection.",
       " */",
       "export default async function calculateQuote(input) {",
       "  const unitPrice = Number(input?.unitPrice);",
@@ -434,6 +504,11 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     ensureSafeScaffoldSubdir(realRoot, "functions");
     writeScaffoldFile(realRoot, "functions/calculate.js", fnCode);
     filesCreated.push("functions/calculate.js");
+  }
+  if (template === "mini-app") {
+    ensureSafeScaffoldSubdir(realRoot, "app");
+    writeScaffoldFile(realRoot, "app/index.html", miniAppHtml);
+    filesCreated.push("app/index.html");
   }
   writeScaffoldFile(realRoot, "evals/smoke.json", `${JSON.stringify(smokeEvals, null, 2)}\n`);
 

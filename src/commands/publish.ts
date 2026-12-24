@@ -9,7 +9,7 @@ import {
   type SpecialistManifest,
 } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
-import { loadSpecialistBundle } from "../specialist-runtime.js";
+import { loadSpecialistBundle, withCompiledFunctionEntries } from "../specialist-runtime.js";
 import { evalCommand, type EvalCommandResult, type EvalEvaluator } from "./eval.js";
 import { validateCommand } from "./validate.js";
 
@@ -183,7 +183,7 @@ export function buildSpecialistBundle(
 
   const payload: SpecialistBundlePayload = {
     schemaVersion: 1,
-    manifest: loaded.manifest,
+    manifest: withCompiledFunctionEntries(loaded.manifest),
     files,
     evalSummary: {
       passed: true,

@@ -8,6 +8,7 @@ import { assertNoInternalCostLeak } from "../security.js";
 import {
   generateLocalSpecialistReply,
   loadSpecialistBundle,
+  withCompiledFunctionEntries,
   type LoadedSpecialistBundle,
 } from "../specialist-runtime.js";
 import { buildDevConsoleHtml } from "./dev-console.js";
@@ -271,7 +272,7 @@ function serializeBundleForCloud(bundle: LoadedSpecialistBundle): {
     ...bundle.functions.map((f) => ({ path: f.entry, content: f.content })),
     { path: bundle.manifest.evalsFile, content: bundle.evalsContent },
   ];
-  return { manifest: bundle.manifest, files };
+  return { manifest: withCompiledFunctionEntries(bundle.manifest), files };
 }
 
 function getTunneledToolNames(state: DevState): string[] {
