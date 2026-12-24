@@ -180,9 +180,9 @@ Declare up to 4 bare public HTTPS hostnames in `allowedHosts` on a function entr
   "functions": [
     {
       "name": "get_fx_rate",
-      "description": "Fetch FX rate from Frankfurter API.",
+      "description": "Fetch FX rate from Frankfurter v2 API (api.frankfurter.dev/v2/rates).",
       "entry": "functions/fx.js",
-      "allowedHosts": ["api.frankfurter.app"]
+      "allowedHosts": ["api.frankfurter.dev"]
     }
   ]
 }
@@ -462,9 +462,10 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
 
 - `promptFile` — Primary system prompt Markdown file (relative POSIX path)
 - `skills` — Array of progressive skill Markdown playbooks loaded by the specialist runtime
-- `tools` — Array of tool names (strings) or structured objects:
+- `tools` — Array of specialist-owned tool names (strings) or structured objects:
   - `name` (required), `description` (required)
   - `endpoint` (optional URL), `method` (optional `"GET" | "POST" | "PUT" | "DELETE"`), `requiresConfirmation` (optional boolean)
+  - Note: For end-user accounts (Gmail, IMAP/SMTP, Google Drive), do **not** declare credentials or custom HTTP endpoints in `tools`. Opt into **user-owned Platform Tools** via `capabilities.email` / `capabilities.googleDrive` below. Users connect accounts once in AgenticOS Chat `/tools` and can toggle any connected Platform Tool on or off per specialist.
 - `memory` — 3-tier memory toggles matching `ConsumerAgentDO`:
   - `thread`: Per-conversation working memory
   - `longTerm`: Cross-session persistent user/workspace memory
@@ -475,7 +476,12 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
   - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true` server-side)
   - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true` server-side)
   - `audioCapture`: Enable inline live mic capture & audio file ASR card plus composer mic shortcut (`boolean`, defaults to `false`)
+  - `mediaGeneration`: Enable image/video generation tools (`boolean`, defaults to `false`)
+  - `websitePublishing`: Allow publishing generated static HTML sites (`boolean`, defaults to `false`)
   - `fileReading`: Enable attached file reading (`boolean`)
+  - `reminders`: Enable scheduled reminders & recurring checks (`boolean`, defaults to `false`)
+  - `email`: Opt into user-owned Platform Email tools (Gmail via Composio OAuth and/or user-configured IMAP/SMTP). Users manage connections once in `/tools` and toggle per specialist in chat. Specialists never receive credentials or tokens; external sends require locked per-message user approval and delete/trash/expunge remain disabled (`boolean`, defaults to `false`)
+  - `googleDrive`: Opt into user-owned Platform Google Drive tools (file search, bounded 16 KB text preview, save documents under `/AgenticOS`). Delete and share actions remain disabled (`boolean`, defaults to `false`)
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
 
 ### Website actions in embedded chat
@@ -680,6 +686,13 @@ Before packaging or publishing, `@agenticos-stack/cli` enforces:
 1. **Path containment:** All paths (`promptFile`, `skills`, `evalsFile`) must be relative POSIX paths without `..`, `.`, empty segments, backslashes, or symlinks.
 2. **Deterministic canonicalization:** Manifest keys are recursively sorted and bundled files are sorted by POSIX path to produce a reproducible SHA-256 digest (`bundleSha256`).
 3. **Secret & opacity scanning:** Bundles are scanned to block embedded API keys/private keys and internal platform pricing/token-rate details.
+
+### Partner Tool Security & Engineering Best Practices
+
+- **Partner-owned vertical gateways vs Platform Tools:** Host vertical data or compute APIs on your own Worker/service funded by your own upstream API keys (`tools[]` with `transport: "http_get"` or `"mcp"`). Use `capabilities.*` (such as `email`, `googleDrive`, `interactiveCanvas`, and `mediaGeneration`) for platform-managed horizontal capabilities.
+- **Authenticate every paid or private tool endpoint:** Enforce fail-closed constant-time Bearer (or header) auth on every Worker or API that calls paid/metered upstreams or touches private data. Pair it with `agenticos secrets set <NAME> --host <exact-host> --value-env <ENV>`, avoid wildcard `Access-Control-Allow-Origin: *`, check auth **before** edge-cache lookups, and keep `/health` public without leaking secrets. For zero-downtime rollouts, register the Partner Secret **before** deploying auth enforcement to a live endpoint.
+- **Response size, caching & SSRF:** Keep JSON responses compact and bounded (`<= 14.5 KB`), apply upstream fetch timeouts, validate public HTTP/HTTPS URLs (reject private, loopback, link-local, metadata, and numeric IP literals) when accepting user-supplied URLs, and edge-cache deterministic reads where safe.
+- **Manifest & Canvas compatibility:** Keep `tools[].description <= 300` characters and `summary <= 200` characters (to avoid catalog truncation). Use JSON Schema `anyOf` (for example `anyOf: [{ "type": "number" }, { "type": "null" }]`) rather than union type arrays like `["number", "null"]` in Canvas template schemas, and never leak internal pricing or token-rate terms.
 
 ---
 

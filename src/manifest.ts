@@ -6,9 +6,10 @@ import { CliError, EXIT_CODES } from "./errors.js";
 /** Canonical specialist manifest filename expected in a specialist directory. */
 export const MANIFEST_FILENAME = "agenticos.specialist.json";
 
-/** Supported specialist hire pricing modes. */
+/** Supported specialist hire pricing modes (`free_hire` aliases `tokens_only`). */
 export const PRICING_MODES = [
   "tokens_only",
+  "free_hire",
   "per_task",
   "per_hour",
   "per_day",
@@ -16,6 +17,9 @@ export const PRICING_MODES = [
   "per_month",
 ] as const;
 export type PricingMode = (typeof PRICING_MODES)[number];
+
+const isFreePricingMode = (mode: PricingMode): boolean =>
+  mode === "tokens_only" || mode === "free_hire";
 
 /** Canonical specialist Colleague Bean avatar look presets (matches marketplace role looks). */
 export const SPECIALIST_LOOKS = [
@@ -122,6 +126,21 @@ export const specialistFunctionSchema = z.strictObject({
 });
 export type SpecialistFunction = z.infer<typeof specialistFunctionSchema>;
 
+/** Max UTF-8 byte size for a self-contained bundled Mini-App HTML file (200 KiB). */
+export const SPECIALIST_MINI_APP_MAX_BYTES = 204_800;
+
+/** Self-contained client-side Mini-App declaration (`app/*.html`) bundled with the specialist. */
+export const specialistMiniAppSchema = z.strictObject({
+  title: z.string().trim().min(1).max(64),
+  titleZh: z.string().trim().min(1).max(64).optional(),
+  entry: safeRelativePathSchema.refine(
+    (value) => /^app\/[a-zA-Z0-9._/-]+\.html$/.test(value),
+    "Mini-App entry must be an .html file under app/ (e.g. app/index.html)",
+  ),
+  autoOpen: z.boolean().optional(),
+});
+export type SpecialistMiniApp = z.infer<typeof specialistMiniAppSchema>;
+
 // Kept standalone for the npm CLI; matches the public partner-widget contract.
 const hostParameter = z.union([
   z.strictObject({ type: z.enum(["string", "boolean"]) }),
@@ -176,6 +195,8 @@ export const specialistCapabilitiesSchema = z.strictObject({
   websitePublishing: z.boolean().optional(),
   fileReading: z.boolean().optional(),
   reminders: z.boolean().optional(),
+  email: z.boolean().optional(),
+  googleDrive: z.boolean().optional(),
 });
 export type SpecialistCapabilities = z.infer<typeof specialistCapabilitiesSchema>;
 
@@ -254,14 +275,14 @@ export const specialistPricingPlanSchema = z
     tasksIncluded: z.number().int().positive().optional(),
   })
   .superRefine((plan, ctx) => {
-    if (plan.mode === "tokens_only" && plan.priceCents !== 0) {
+    if (isFreePricingMode(plan.mode) && plan.priceCents !== 0) {
       ctx.addIssue({
         code: "custom",
         path: ["priceCents"],
-        message: "tokens_only pricing mode must set priceCents to 0",
+        message: `${plan.mode} pricing mode must set priceCents to 0`,
       });
     }
-    if (plan.mode !== "tokens_only" && plan.priceCents <= 0) {
+    if (!isFreePricingMode(plan.mode) && plan.priceCents <= 0) {
       ctx.addIssue({
         code: "custom",
         path: ["priceCents"],
@@ -282,14 +303,14 @@ export const specialistPricingSchema = z
     plans: z.array(specialistPricingPlanSchema).min(1).max(1).optional(),
   })
   .superRefine((pricing, ctx) => {
-    if (pricing.mode === "tokens_only" && pricing.priceCents !== 0) {
+    if (isFreePricingMode(pricing.mode) && pricing.priceCents !== 0) {
       ctx.addIssue({
         code: "custom",
         path: ["priceCents"],
-        message: "tokens_only pricing mode must set priceCents to 0",
+        message: `${pricing.mode} pricing mode must set priceCents to 0`,
       });
     }
-    if (pricing.mode !== "tokens_only" && pricing.priceCents <= 0) {
+    if (!isFreePricingMode(pricing.mode) && pricing.priceCents <= 0) {
       ctx.addIssue({
         code: "custom",
         path: ["priceCents"],
@@ -343,6 +364,7 @@ export const specialistManifestSchema = z
     templates: z.array(safeRelativePathSchema).optional(),
     tools: z.array(specialistToolSchema),
     functions: z.array(specialistFunctionSchema).max(8).optional(),
+    miniApp: specialistMiniAppSchema.optional(),
     hostActions: hostActions.optional(),
     preferredModel: z.string().trim().min(1).max(160).optional(),
     modelMode: z.enum(["default", "pinned"]).optional(),

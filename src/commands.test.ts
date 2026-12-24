@@ -1328,6 +1328,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     };
     writeFileSync(manifestPath, `${JSON.stringify(customManifest, null, 2)}\n`, "utf8");
 
@@ -1340,6 +1342,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     });
 
     const badDir = join(workspace, "bad-caps-bot");
@@ -1362,6 +1366,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     });
 
     const apiKey = ["aosk", "live", "capsroundtrip123"].join("_");
@@ -1415,6 +1421,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
                   actionCards: false,
                   mediaGeneration: true,
                   fileReading: true,
+                  email: true,
+                  googleDrive: true,
                 },
                 pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
                 evalsFile: "evals.json",
@@ -1460,6 +1468,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     });
     expect(
       (publishedBody as { bundle?: { manifest?: { capabilities?: unknown } } } | null)?.bundle
@@ -1471,6 +1481,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     });
 
     // 4. pull requests ?includeCapabilities=1 and persists capabilities to disk
@@ -1492,6 +1504,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     });
     const diskManifest = JSON.parse(
       readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8"),
@@ -1503,6 +1517,8 @@ describe("partner-cli commands & end-to-end workflows", () => {
       actionCards: false,
       mediaGeneration: true,
       fileReading: true,
+      email: true,
+      googleDrive: true,
     });
   });
 
@@ -3192,5 +3208,193 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.summary.totalRuns).toBe(4);
     expect(parsed.runs[0]?.id).toBe("mrun_1");
+  });
+
+  it("accepts free_hire as a zero-price alias for tokens_only pricing mode", () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "free-hire-spec", targetDir: dir, template: "basic" });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+
+    manifest.pricing = { mode: "free_hire", priceCents: 0, currency: "HKD" };
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    expect(validateCommand({ dir }).valid).toBe(true);
+
+    manifest.pricing = { mode: "free_hire", priceCents: 100, currency: "HKD" };
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    expect(() => validateCommand({ dir })).toThrow(
+      "free_hire pricing mode must set priceCents to 0",
+    );
+  });
+
+  it("validates and packages a specialist manifest with a bundled miniApp under app/", async () => {
+    const dir = makeTempDir("mini-app-bundle");
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    mkdirSync(join(dir, "app"), { recursive: true });
+    writeFileSync(join(dir, "prompt.md"), "# Utility Specialist\nHelp users with their files.\n");
+    writeFileSync(join(dir, "skills/main.md"), "# Main\nAssist with outputs.\n");
+    writeFileSync(
+      join(dir, "evals.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [{ id: "e1", input: "Help me", assert: { contains: ["Mini-App"] } }],
+      }),
+    );
+    writeFileSync(
+      join(dir, "app/index.html"),
+      "<!doctype html><html><body><h1>Tool</h1><script>window.agenticosCanvas?.sendAction('analyze',{ok:true},'Analyze');</script></body></html>",
+    );
+    writeFileSync(
+      join(dir, "agenticos.specialist.json"),
+      JSON.stringify({
+        slug: "sample-mini-app",
+        roleId: "sample-mini-app",
+        name: "Sample Mini-App",
+        category: "productivity",
+        summary: "Test specialist bundling a client-side Mini-App.",
+        promptFile: "prompt.md",
+        skills: ["skills/main.md"],
+        tools: [],
+        miniApp: {
+          title: "Sample Tool",
+          titleZh: "範例工具",
+          entry: "app/index.html",
+          autoOpen: true,
+        },
+        memory: { thread: true, longTerm: true, bundle: true },
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+        evalsFile: "evals.json",
+      }),
+    );
+
+    const validated = validateCommand({ dir });
+    expect(validated.valid).toBe(true);
+    expect(validated.filesChecked).toContain("app/index.html");
+
+    const bundled = buildSpecialistBundle(dir, {
+      passed: true,
+      passRate: 1,
+      threshold: 0.9,
+      total: 1,
+      passedCount: 1,
+      failedCount: 0,
+      results: [],
+    });
+    expect(bundled.bundle.manifest.miniApp).toEqual({
+      title: "Sample Tool",
+      titleZh: "範例工具",
+      entry: "app/index.html",
+      autoOpen: true,
+    });
+    expect(bundled.bundle.files.some((file) => file.path === "app/index.html")).toBe(true);
+  });
+
+  it("rejects Canvas schema union type arrays and unescaped '<' in canvas-data, and accepts anyOf", () => {
+    const dir = makeTempDir("aos-canvas-schema-");
+    initCommand({ slug: "canvas-schema-bot", targetDir: dir, template: "canvas-report" });
+
+    const tplPath = join(dir, "templates/report.html");
+    const makeHtml = (schemaObj: unknown, dataObj: unknown) =>
+      [
+        "<!doctype html><html><body>",
+        `<script type="application/json" id="canvas-schema">${JSON.stringify(schemaObj)}</script>`,
+        `<script type="application/json" id="canvas-data">${JSON.stringify(dataObj)}</script>`,
+        "</body></html>",
+      ].join("\n");
+
+    const invalidUnionSchema = {
+      collection: "rows",
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["rows"],
+        properties: {
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                price: { type: ["number", "null"] },
+              },
+            },
+          },
+        },
+      },
+    };
+    writeFileSync(tplPath, makeHtml(invalidUnionSchema, { rows: [{ price: null }] }), "utf8");
+    const unionResult = validateCommand({ dir });
+    expect(unionResult.valid).toBe(false);
+    expect(unionResult.errors.some((e) => e.includes("anyOf"))).toBe(true);
+
+    const validAnyOfSchema = {
+      collection: "rows",
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["rows"],
+        properties: {
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                price: { anyOf: [{ type: "number" }, { type: "null" }] },
+                note: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+    };
+    writeFileSync(
+      tplPath,
+      makeHtml(validAnyOfSchema, { rows: [{ price: null, note: "<b>unsafe</b>" }] }),
+      "utf8",
+    );
+    const ltResult = validateCommand({ dir });
+    expect(ltResult.valid).toBe(false);
+    expect(ltResult.errors.some((e) => e.includes("\\u003c"))).toBe(true);
+
+    writeFileSync(
+      tplPath,
+      makeHtml(validAnyOfSchema, { rows: [{ price: 42.5, note: "clean" }] }),
+      "utf8",
+    );
+    const okResult = validateCommand({ dir });
+    expect(okResult.valid).toBe(true);
+    expect(okResult.errors).toEqual([]);
+  });
+
+  it("emits non-blocking warnings for summary > 200 chars and external tool hosts across validate, publish, and CLI", async () => {
+    const dir = makeTempDir("aos-cli-warnings-");
+    const initOut: string[] = [];
+    const initCode = await runCli(["init", "warn-bot", "--dir", dir, "--template", "tool-api"], {
+      io: { stdout: (c) => initOut.push(c), stderr: () => {} },
+    });
+    expect(initCode).toBe(EXIT_CODES.OK);
+    expect(initOut.join("")).toContain("agenticos secrets set");
+
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    manifest.summary = "A".repeat(205);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+    const validated = validateCommand({ dir });
+    expect(validated.valid).toBe(true);
+    expect(validated.warnings).toHaveLength(2);
+    expect(validated.warnings.some((w) => w.includes(">200"))).toBe(true);
+    expect(validated.warnings.some((w) => w.includes("api.example.com"))).toBe(true);
+
+    const valOut: string[] = [];
+    const valCode = await runCli(["validate", "--dir", dir], {
+      io: { stdout: (c) => valOut.push(c), stderr: () => {} },
+    });
+    expect(valCode).toBe(EXIT_CODES.OK);
+    expect(valOut.join("")).toContain("Warnings:");
+
+    const dryRun = await publishCommand({ dir, dryRun: true });
+    expect(dryRun.warnings).toEqual(validated.warnings);
   });
 });
