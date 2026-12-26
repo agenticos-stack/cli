@@ -26,6 +26,7 @@ export type InitCommandOptions = {
   targetDir?: string | undefined;
   name?: string | undefined;
   category?: string | undefined;
+  currency?: string | undefined;
   template?: InitTemplate | undefined;
   force?: boolean | undefined;
 };
@@ -129,6 +130,13 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
   const slug = parsedSlug.data;
   const name = options.name?.trim() || `${toTitleCase(slug)} Specialist`;
   const category = options.category?.trim() || "operations";
+  const currency = (options.currency?.trim() || "USD").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      `Invalid --currency "${options.currency}". Expected a 3-letter ISO currency code (e.g. USD, EUR, GBP, HKD, SGD).`,
+    );
+  }
   const requestedDir = resolve(options.targetDir ?? join(process.cwd(), slug));
   assertNoSymlinkAncestorOrTarget(requestedDir);
 
@@ -174,7 +182,7 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     pricing: {
       mode: "tokens_only",
       priceCents: 0,
-      currency: "HKD",
+      currency,
     },
     evalsFile: "evals/smoke.json",
   };
@@ -296,24 +304,124 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     "",
   ].join("\n");
 
+  const safeJsonForHtml = (value: unknown): string =>
+    JSON.stringify(value, null, 2).replace(/</g, "\\u003c");
+
+  const reportCanvasSchema = {
+    collection: "sections",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["title", "summary", "sections"],
+      properties: {
+        title: { type: "string" },
+        summary: { type: "string" },
+        sections: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["heading", "detail", "status"],
+            properties: {
+              heading: { type: "string" },
+              detail: { type: "string" },
+              status: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const reportCanvasData = {
+    title: `${name} Executive Report`,
+    summary: "Replace this summary with verified findings and concrete recommendations.",
+    sections: [
+      {
+        heading: "Key Finding",
+        detail: "Summarize the primary insight supported by user inputs and domain criteria.",
+        status: "Verified",
+      },
+      {
+        heading: "Recommended Action",
+        detail: "List concrete next steps, owner responsibilities, and decision deadlines.",
+        status: "Action Required",
+      },
+    ],
+  };
+
   const reportTemplateHtml = [
     "<!doctype html>",
     '<html lang="en">',
     "<head>",
     '  <meta charset="utf-8" />',
+    '  <meta name="viewport" content="width=device-width, initial-scale=1" />',
     `  <title>${name} Report</title>`,
     "  <style>",
-    "    body { font-family: system-ui, sans-serif; margin: 0; padding: 32px; color: #16181d; background: #f8f8f5; }",
-    "    .sheet { max-width: 760px; margin: 0 auto; background: #fff; border: 1px solid #e2e4e9; border-radius: 10px; padding: 28px; }",
-    "    h1 { margin-top: 0; font-size: 22px; }",
-    "    .summary { color: #475467; line-height: 1.6; }",
+    "    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 28px 16px; color: #16181d; background: #f8f8f5; }",
+    "    .sheet { max-width: 780px; margin: 0 auto; background: #fff; border: 1px solid #e2e4e9; border-radius: 12px; padding: 28px; }",
+    "    header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid #eceef2; padding-bottom: 16px; margin-bottom: 18px; }",
+    "    h1 { margin: 0 0 6px; font-size: 22px; }",
+    "    .summary { margin: 0; color: #475467; line-height: 1.6; font-size: 14px; }",
+    "    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }",
+    "    button { border: 1px solid #d0d5dd; background: #fff; color: #16181d; border-radius: 7px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }",
+    "    button.primary { background: #16181d; border-color: #16181d; color: #fff; }",
+    "    .section { border: 1px solid #eaecf0; border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; background: #fcfcfd; }",
+    "    .section-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }",
+    "    .section h2 { margin: 0; font-size: 15px; }",
+    "    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #3538cd; font-weight: 600; }",
+    "    .section p { margin: 0; font-size: 13px; color: #344054; line-height: 1.55; }",
+    "    @media print { body { background: #fff; padding: 0; } .sheet { border: 0; padding: 0; } .toolbar { display: none; } }",
     "  </style>",
     "</head>",
     "<body>",
     '  <article class="sheet">',
-    `    <h1>${name}</h1>`,
-    '    <p class="summary">Replace this summary with verified findings.</p>',
+    "    <header>",
+    "      <div>",
+    `        <h1 id="reportTitle">${name}</h1>`,
+    '        <p id="reportSummary" class="summary"></p>',
+    "      </div>",
+    '      <div class="toolbar">',
+    '        <button type="button" onclick="window.print()">Print / PDF</button>',
+    '        <button type="button" class="primary" data-canvas-action="refine_report" data-canvas-label="Refine report sections">Refine in Chat</button>',
+    "      </div>",
+    "    </header>",
+    '    <div id="sectionsList"></div>',
     "  </article>",
+    `  <script type="application/json" id="canvas-schema">\n${safeJsonForHtml(reportCanvasSchema)}\n  </script>`,
+    `  <script type="application/json" id="canvas-data">\n${safeJsonForHtml(reportCanvasData)}\n  </script>`,
+    "  <script>",
+    "    (function () {",
+    '      var raw = document.getElementById("canvas-data");',
+    '      var data = raw ? JSON.parse(raw.textContent || "{}") : {};',
+    '      var titleEl = document.getElementById("reportTitle");',
+    '      var summaryEl = document.getElementById("reportSummary");',
+    '      var listEl = document.getElementById("sectionsList");',
+    "      if (titleEl && data.title) titleEl.textContent = String(data.title);",
+    "      if (summaryEl && data.summary) summaryEl.textContent = String(data.summary);",
+    "      if (listEl && Array.isArray(data.sections)) {",
+    '        listEl.textContent = "";',
+    "        data.sections.forEach(function (item) {",
+    '          var card = document.createElement("section");',
+    '          card.className = "section";',
+    '          var head = document.createElement("div");',
+    '          head.className = "section-head";',
+    '          var h2 = document.createElement("h2");',
+    '          h2.textContent = String(item.heading || "");',
+    '          var badge = document.createElement("span");',
+    '          badge.className = "badge";',
+    '          badge.textContent = String(item.status || "");',
+    "          head.appendChild(h2);",
+    "          head.appendChild(badge);",
+    '          var p = document.createElement("p");',
+    '          p.textContent = String(item.detail || "");',
+    "          card.appendChild(head);",
+    "          card.appendChild(p);",
+    "          listEl.appendChild(card);",
+    "        });",
+    "      }",
+    "    })();",
+    "  </script>",
     "</body>",
     "</html>",
     "",

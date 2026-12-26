@@ -1,7 +1,8 @@
 /**
  * Build the self-contained HTML developer console served by `agenticos dev` at `GET /`.
- * Renders live multi-turn chat, sandboxed Canvas HTML preview (opaque iframe + strict CSP),
- * Action Cards, SSE hot-reload status, and a structured Tool/Token Trace Inspector.
+ * Renders live multi-turn chat, sandboxed Mini-App + Canvas HTML previews (opaque iframes +
+ * production `/canvas-sandbox.html` CSP + `window.agenticosCanvas` bridge), Action Cards,
+ * SSE hot-reload status, and a structured Tool/Token Trace Inspector.
  */
 export function buildDevConsoleHtml(meta: {
   slug: string;
@@ -9,6 +10,14 @@ export function buildDevConsoleHtml(meta: {
   name: string;
   mode: "cloud" | "offline";
   tunnelCount?: number | undefined;
+  miniApp?:
+    | {
+        title: string;
+        titleZh?: string | undefined;
+        entry: string;
+        autoOpen?: boolean | undefined;
+      }
+    | undefined;
 }): string {
   const esc = (s: string) =>
     s
@@ -22,6 +31,8 @@ export function buildDevConsoleHtml(meta: {
   const safeSlug = esc(meta.slug);
   const safeRole = esc(meta.roleId);
   const initialModeLabel = meta.mode === "cloud" ? "Cloud LLM" : "Local Stub";
+  const hasInitialMiniApp = Boolean(meta.miniApp);
+  const initialMiniAppTitle = meta.miniApp ? esc(meta.miniApp.title) : "Mini-App";
 
   return `<!doctype html>
 <html lang="en">
@@ -84,7 +95,8 @@ export function buildDevConsoleHtml(meta: {
     .msg.user { align-self: flex-end; background: var(--ink); color: #fff; }
     .msg.assistant { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
     .msg.error { align-self: flex-start; background: var(--err-bg); border: 1px solid #fecdca; color: var(--err); }
-    .meta { font-size: 11px; color: var(--muted); margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .meta { font-size: 11px; color: var(--muted); margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .msg-action-btn { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--panel); color: var(--accent); border: 1px solid #b7dfd8; }
     .surface-card {
       margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
       background: #fff; font-size: 12px;
@@ -95,8 +107,8 @@ export function buildDevConsoleHtml(meta: {
       flex: 1; resize: none; height: 42px; padding: 9px 10px; font-size: 13px; line-height: 1.4;
       border: 1px solid var(--line); border-radius: 8px; font-family: inherit;
     }
-    .tabs { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 40px; border-bottom: 1px solid var(--line); background: #fafaf8; }
-    .tab-group { display: flex; gap: 4px; }
+    .tabs { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 40px; border-bottom: 1px solid var(--line); background: #fafaf8; gap: 8px; }
+    .tab-group { display: flex; gap: 4px; align-items: center; }
     .tab-btn { border: none; background: transparent; padding: 6px 10px; border-radius: 6px; color: var(--muted); }
     .tab-btn.active { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
     .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -118,6 +130,7 @@ export function buildDevConsoleHtml(meta: {
       <h1>${safeName}</h1>
       <span class="slug">${safeSlug} (${safeRole})</span>
       <span id="modePill" class="pill ${meta.mode === "cloud" ? "cloud" : ""}">${initialModeLabel}</span>
+      ${hasInitialMiniApp ? `<span id="miniAppPill" class="pill cloud">Mini-App</span>` : ""}
       ${meta.tunnelCount && meta.tunnelCount > 0 ? `<span id="tunnelPill" class="pill ok">Tunnel (${meta.tunnelCount})</span>` : ""}
       <span id="reloadPill" class="pill ok">Live</span>
     </div>
@@ -129,7 +142,7 @@ export function buildDevConsoleHtml(meta: {
   <main>
     <section class="pane">
       <div id="messages" class="messages">
-        <div class="empty">Send a message to test your local unsaved specialist files. Edit prompts, skills, knowledge, or templates and save — changes hot-reload automatically.</div>
+        <div class="empty">Send a message to test your local unsaved specialist files. Edit prompts, skills, knowledge, templates, or Mini-App HTML and save — changes hot-reload automatically.</div>
       </div>
       <form id="chatForm" class="composer">
         <textarea id="promptInput" placeholder="Ask your specialist something... (Enter to send, Shift+Enter for newline)"></textarea>
@@ -139,19 +152,30 @@ export function buildDevConsoleHtml(meta: {
     <section class="pane">
       <div class="tabs">
         <div class="tab-group">
-          <button id="tabCanvas" class="tab-btn active" type="button">Canvas</button>
+          <button id="tabMiniApp" class="tab-btn ${hasInitialMiniApp ? "active" : ""}" type="button">${initialMiniAppTitle}</button>
+          <button id="tabCanvas" class="tab-btn ${hasInitialMiniApp ? "" : "active"}" type="button">Canvas</button>
           <button id="tabTrace" class="tab-btn" type="button">Trace</button>
         </div>
-        <div class="tab-group" id="canvasTools">
+        <div class="tab-group ${hasInitialMiniApp ? "" : "hidden"}" id="miniAppTools">
+          <button id="miniAppLocaleBtn" type="button" title="Toggle window.agenticosCanvas.locale">en</button>
+          <button id="reloadMiniAppBtn" type="button">Reload</button>
+          <button id="toggleMiniAppSourceBtn" type="button">Source</button>
+        </div>
+        <div class="tab-group ${hasInitialMiniApp ? "hidden" : ""}" id="canvasTools">
           <button id="toggleSourceBtn" type="button">Source</button>
           <button id="copyBtn" type="button">Copy HTML</button>
         </div>
       </div>
       <div id="reloadBanner" class="banner hidden"></div>
-      <div id="canvasPane" class="panel-body">
+      <div id="miniAppPane" class="panel-body ${hasInitialMiniApp ? "" : "hidden"}">
+        <div id="miniAppEmpty" class="empty">No bundled Mini-App declared. Add <code>"miniApp": { "title": "...", "entry": "app/index.html" }</code> in <code>agenticos.specialist.json</code> to preview it live with <code>window.agenticosCanvas</code>.</div>
+        <iframe id="miniAppFrame" class="hidden" sandbox="allow-scripts allow-modals allow-downloads" referrerpolicy="no-referrer" title="Mini-App Sandbox Preview"></iframe>
+        <pre id="miniAppSource" class="code hidden"></pre>
+      </div>
+      <div id="canvasPane" class="panel-body ${hasInitialMiniApp ? "hidden" : ""}">
         <div id="warnBanner" class="banner hidden"></div>
         <div id="canvasEmpty" class="empty">No Canvas deliverable yet. When your specialist calls <code>publish_canvas</code>, it renders here in a strict opaque sandbox iframe.</div>
-        <iframe id="canvasFrame" class="hidden" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Canvas Sandbox Preview"></iframe>
+        <iframe id="canvasFrame" class="hidden" sandbox="allow-scripts allow-modals allow-downloads" referrerpolicy="no-referrer" title="Canvas Sandbox Preview"></iframe>
         <pre id="canvasSource" class="code hidden"></pre>
       </div>
       <div id="tracePane" class="panel-body hidden">
@@ -163,7 +187,8 @@ export function buildDevConsoleHtml(meta: {
   </main>
   <script>
     (function () {
-      const SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net; style-src 'unsafe-inline' https:; img-src data: blob: https:; media-src data: blob: https:; font-src data: https:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+      const SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline' https:; img-src data: blob: https:; media-src data: blob: 'self' https:; font-src data: https:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+      const INITIAL_HAS_MINI_APP = ${hasInitialMiniApp ? "true" : "false"};
       const messagesEl = document.getElementById("messages");
       const chatForm = document.getElementById("chatForm");
       const promptInput = document.getElementById("promptInput");
@@ -173,6 +198,14 @@ export function buildDevConsoleHtml(meta: {
       const reloadPill = document.getElementById("reloadPill");
       const reloadBanner = document.getElementById("reloadBanner");
       const warnBanner = document.getElementById("warnBanner");
+      const miniAppPane = document.getElementById("miniAppPane");
+      const miniAppTools = document.getElementById("miniAppTools");
+      const miniAppEmpty = document.getElementById("miniAppEmpty");
+      const miniAppFrame = document.getElementById("miniAppFrame");
+      const miniAppSource = document.getElementById("miniAppSource");
+      const miniAppLocaleBtn = document.getElementById("miniAppLocaleBtn");
+      const reloadMiniAppBtn = document.getElementById("reloadMiniAppBtn");
+      const toggleMiniAppSourceBtn = document.getElementById("toggleMiniAppSourceBtn");
       const canvasEmpty = document.getElementById("canvasEmpty");
       const canvasFrame = document.getElementById("canvasFrame");
       const canvasSource = document.getElementById("canvasSource");
@@ -180,6 +213,7 @@ export function buildDevConsoleHtml(meta: {
       const canvasTools = document.getElementById("canvasTools");
       const tracePane = document.getElementById("tracePane");
       const traceList = document.getElementById("traceList");
+      const tabMiniApp = document.getElementById("tabMiniApp");
       const tabCanvas = document.getElementById("tabCanvas");
       const tabTrace = document.getElementById("tabTrace");
       const toggleSourceBtn = document.getElementById("toggleSourceBtn");
@@ -187,27 +221,262 @@ export function buildDevConsoleHtml(meta: {
       let threadId = "dev-" + Date.now();
       let lastHtml = "";
       let showSource = false;
+      let miniAppHtml = "";
+      let miniAppMeta = null;
+      let showMiniAppSource = false;
+      let activeLocale = "en";
+      let miniAppNonce = 0;
+      let canvasNonce = 0;
+      let miniAppToken = "";
+      let canvasToken = "";
+      let miniAppReady = false;
+      let pendingHostMessage = null;
+      let turnSeq = 0;
 
-      function injectCsp(html) {
+      function buildSandboxBridgeScript(token, locale, assets) {
+        const safeToken = JSON.stringify(String(token || ""));
+        const safeLocale = JSON.stringify(locale === "zh-HK" ? "zh-HK" : "en");
+        const safeAssets = JSON.stringify(assets && typeof assets === "object" ? assets : {});
+        const closeTag = "</" + "script>";
+        return "<script>(function(){"
+          + "var token=" + safeToken + ";"
+          + "var activeLocale=" + safeLocale + ";"
+          + "var activeAssets=Object.freeze(" + safeAssets + ");"
+          + "var hostListeners=[];"
+          + "var pendingHostMessages=[];"
+          + "var reqSeq=0;"
+          + "var pendingStorage=Object.create(null);"
+          + "var pendingFn=Object.create(null);"
+          + "var pendingAsset=Object.create(null);"
+          + "function sendAction(action,actionPayload,label){"
+          + "if(typeof action!=='string')return;"
+          + "var cleanAction=action.trim();"
+          + "if(!/^[a-zA-Z0-9_.:-]{1,80}$/.test(cleanAction))return;"
+          + "var cleanLabel=typeof label==='string'?label.trim().slice(0,140):undefined;"
+          + "var safePayload=undefined;"
+          + "if(actionPayload&&typeof actionPayload==='object'&&!Array.isArray(actionPayload)){"
+          + "try{if(JSON.stringify(actionPayload).length<=16384){safePayload=actionPayload;}}catch(e){}"
+          + "}"
+          + "if(window.parent&&window.parent!==window){"
+          + "var msg={type:'agenticos:canvas-action',token:token,action:cleanAction};"
+          + "if(cleanLabel)msg.label=cleanLabel;"
+          + "if(safePayload)msg.payload=safePayload;"
+          + "window.parent.postMessage(msg,'*');"
+          + "}"
+          + "}"
+          + "function sendStorage(op,key,value){"
+          + "return new Promise(function(resolve,reject){"
+          + "if(typeof key!=='string'||!/^[a-zA-Z0-9_.:-]{1,128}$/.test(key.trim())){reject(new Error('Invalid storage key.'));return;}"
+          + "var reqId='st_'+(++reqSeq);"
+          + "pendingStorage[reqId]={resolve:resolve,reject:reject,op:op};"
+          + "var msg={type:'agenticos:canvas-storage',token:token,requestId:reqId,op:op,key:key.trim()};"
+          + "if(op==='set')msg.value=value===undefined?null:value;"
+          + "window.parent.postMessage(msg,'*');"
+          + "});"
+          + "}"
+          + "var storageApi=Object.freeze({get:function(k){return sendStorage('get',k);},set:function(k,v){return sendStorage('set',k,v);},delete:function(k){return sendStorage('delete',k);}});"
+          + "function callFunction(name,args){"
+          + "return new Promise(function(resolve,reject){"
+          + "if(typeof name!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(name.trim())){reject(new Error('Invalid function name.'));return;}"
+          + "var reqId='fn_'+(++reqSeq);"
+          + "pendingFn[reqId]={resolve:resolve,reject:reject};"
+          + "window.parent.postMessage({type:'agenticos:canvas-call-function',token:token,requestId:reqId,name:name.trim(),args:args&&typeof args==='object'&&!Array.isArray(args)?args:{}},'*');"
+          + "});"
+          + "}"
+          + "function fetchAsset(name){"
+          + "return new Promise(function(resolve,reject){"
+          + "if(typeof name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(name.trim())||name.indexOf('..')!==-1){reject(new Error('Invalid asset name.'));return;}"
+          + "var clean=name.trim();"
+          + "if(!Object.prototype.hasOwnProperty.call(activeAssets,clean)){reject(new Error('Asset not declared on this Mini-App.'));return;}"
+          + "var reqId='as_'+(++reqSeq);"
+          + "pendingAsset[reqId]={resolve:resolve,reject:reject};"
+          + "window.parent.postMessage({type:'agenticos:canvas-fetch-asset',token:token,requestId:reqId,name:clean},'*');"
+          + "});"
+          + "}"
+          + "function onHostMessage(fn){"
+          + "if(typeof fn!=='function')return function(){};"
+          + "hostListeners.push(fn);"
+          + "if(pendingHostMessages.length>0){"
+          + "var queued=pendingHostMessages.splice(0,pendingHostMessages.length);"
+          + "for(var i=0;i<queued.length;i++){try{fn(queued[i]);}catch(e){}}"
+          + "}"
+          + "return function(){var idx=hostListeners.indexOf(fn);if(idx!==-1)hostListeners.splice(idx,1);};"
+          + "}"
+          + "window.agenticosCanvas={sendAction:sendAction,onHostMessage:onHostMessage,locale:activeLocale,assets:activeAssets,fetchAsset:fetchAsset,storage:storageApi,callFunction:callFunction};"
+          + "window.addEventListener('message',function(event){"
+          + "if(event.source!==window.parent)return;"
+          + "var payload=event.data;"
+          + "if(!payload||payload.token!==token)return;"
+          + "if(payload.type==='agenticos:canvas-print'){try{window.print();}catch(e){}return;}"
+          + "if(payload.type==='agenticos:canvas-storage-result'&&pendingStorage[payload.requestId]){"
+          + "var p=pendingStorage[payload.requestId];delete pendingStorage[payload.requestId];"
+          + "if(payload.ok)p.resolve(p.op==='get'?(payload.value===undefined?null:payload.value):undefined);else p.reject(new Error(payload.error||'Storage failed'));return;}"
+          + "if(payload.type==='agenticos:canvas-call-function-result'&&pendingFn[payload.requestId]){"
+          + "var pf=pendingFn[payload.requestId];delete pendingFn[payload.requestId];"
+          + "if(payload.ok)pf.resolve(payload.value===undefined?null:payload.value);else pf.reject(new Error(payload.error||'Function failed'));return;}"
+          + "if(payload.type==='agenticos:canvas-fetch-asset-result'&&pendingAsset[payload.requestId]){"
+          + "var pa=pendingAsset[payload.requestId];delete pendingAsset[payload.requestId];"
+          + "if(payload.ok&&payload.buffer instanceof ArrayBuffer)pa.resolve(payload.buffer);else pa.reject(new Error(payload.error||'Asset fetch failed'));return;}"
+          + "if(payload.type==='agenticos:host-message'){"
+          + "var m=payload.message;"
+          + "if(!m||typeof m!=='object'||Array.isArray(m))return;"
+          + "if(hostListeners.length>0){for(var i=0;i<hostListeners.length;i++){try{hostListeners[i](m);}catch(e){}}}"
+          + "else if(pendingHostMessages.length<5){pendingHostMessages.push(m);}"
+          + "}"
+          + "});"
+          + "document.addEventListener('click',function(ev){"
+          + "var target=ev.target;"
+          + "if(!target||typeof target.closest!=='function')return;"
+          + "var trigger=target.closest('[data-canvas-action]');"
+          + "if(!trigger)return;"
+          + "var action=trigger.getAttribute('data-canvas-action');"
+          + "if(!action)return;"
+          + "ev.preventDefault();"
+          + "var label=trigger.getAttribute('data-canvas-label')||(trigger.textContent||'').trim().slice(0,120);"
+          + "var rawPayload=trigger.getAttribute('data-canvas-payload');"
+          + "var parsedPayload=undefined;"
+          + "if(rawPayload){try{parsedPayload=JSON.parse(rawPayload);}catch(e){}}"
+          + "sendAction(action,parsedPayload,label);"
+          + "});"
+          + "if(document.documentElement&&!document.documentElement.lang){document.documentElement.lang=activeLocale;}"
+          + "window.addEventListener('DOMContentLoaded',function(){"
+          + "if(window.parent&&window.parent!==window){window.parent.postMessage({type:'agenticos:canvas-ready',token:token},'*');}"
+          + "});"
+          + "})();" + closeTag;
+      }
+
+      function injectCspAndBridge(html, token, locale, assets) {
         const meta = '<meta http-equiv="Content-Security-Policy" content="' + SANDBOX_CSP + '" />';
+        const bridge = buildSandboxBridgeScript(token, locale, assets);
         const cleaned = String(html || "").replace(/<meta[^>]*http-equiv=["']?content-security-policy["']?[^>]*>/gi, "");
         if (/<head[^>]*>/i.test(cleaned)) {
-          return cleaned.replace(/<head[^>]*>/i, (m) => m + meta);
+          return cleaned.replace(/<head[^>]*>/i, (m) => m + meta + bridge);
         }
-        return "<!doctype html><html><head><meta charset=\\"utf-8\\" />" + meta + "</head><body>" + cleaned + "</body></html>";
+        return "<!doctype html><html><head><meta charset=\\"utf-8\\" />" + meta + bridge + "</head><body>" + cleaned + "</body></html>";
+      }
+
+      function resolveMiniAppAction(ev) {
+        const payload = ev && ev.payload && typeof ev.payload === "object" ? ev.payload : null;
+        const mode = payload && payload.mode === "prefill" ? "prefill" : "submit";
+        const explicitPrompt = payload && typeof payload.prompt === "string" ? payload.prompt.trim() : "";
+        if (explicitPrompt) return { mode, promptText: explicitPrompt };
+        let compactPayload = "";
+        if (payload) {
+          const rest = {};
+          for (const k of Object.keys(payload)) {
+            if (k !== "mode") rest[k] = payload[k];
+          }
+          if (Object.keys(rest).length > 0) {
+            try {
+              const serialized = JSON.stringify(rest);
+              if (serialized.length <= 2000) {
+                compactPayload = "\\n\\n\`\`\`json\\n" + serialized + "\\n\`\`\`";
+              }
+            } catch {}
+          }
+        }
+        return { mode, promptText: String(ev.label || ev.action) + compactPayload };
+      }
+
+      function postHostMessageToMiniApp(text, source, messageId) {
+        const msg = {
+          kind: "assistant_reply",
+          text: String(text || "").slice(0, 32768),
+          messageId: messageId || ("dev_msg_" + (++turnSeq)),
+          source: source === "manual" ? "manual" : "auto",
+        };
+        if (!miniAppHtml || !miniAppToken) return;
+        if (!miniAppReady || !miniAppFrame.contentWindow) {
+          pendingHostMessage = msg;
+          return;
+        }
+        pendingHostMessage = null;
+        miniAppFrame.contentWindow.postMessage(
+          { type: "agenticos:host-message", token: miniAppToken, message: msg },
+          "*",
+        );
+      }
+
+      function renderMiniAppFrame() {
+        if (!miniAppHtml) {
+          miniAppEmpty.classList.remove("hidden");
+          miniAppFrame.classList.add("hidden");
+          miniAppSource.classList.add("hidden");
+          return;
+        }
+        miniAppEmpty.classList.add("hidden");
+        miniAppSource.textContent = miniAppHtml;
+        miniAppReady = false;
+        miniAppToken = "miniapp-" + (++miniAppNonce) + "-" + Date.now();
+        const resolvedAssets = {};
+        if (miniAppMeta && miniAppMeta.assets && typeof miniAppMeta.assets === "object") {
+          for (const [k, v] of Object.entries(miniAppMeta.assets)) {
+            resolvedAssets[k] = typeof v === "string" && v.startsWith("/") ? (window.location.origin + v) : v;
+          }
+        }
+        miniAppFrame.srcdoc = injectCspAndBridge(miniAppHtml, miniAppToken, activeLocale, resolvedAssets);
+        miniAppFrame.classList.toggle("hidden", showMiniAppSource);
+        miniAppSource.classList.toggle("hidden", !showMiniAppSource);
+      }
+
+      async function refreshMiniApp() {
+        try {
+          const res = await fetch("/mini-app");
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data && data.available && data.miniApp && typeof data.miniApp.html === "string") {
+            miniAppMeta = data.miniApp;
+            miniAppHtml = data.miniApp.html;
+            const title = activeLocale === "zh-HK" && data.miniApp.titleZh ? data.miniApp.titleZh : data.miniApp.title;
+            tabMiniApp.textContent = title || "Mini-App";
+            renderMiniAppFrame();
+          } else {
+            miniAppMeta = null;
+            miniAppHtml = "";
+            tabMiniApp.textContent = "Mini-App";
+            renderMiniAppFrame();
+          }
+        } catch {}
       }
 
       function setTab(which) {
+        const isMiniApp = which === "miniapp";
         const isCanvas = which === "canvas";
+        const isTrace = which === "trace";
+        tabMiniApp.classList.toggle("active", isMiniApp);
         tabCanvas.classList.toggle("active", isCanvas);
-        tabTrace.classList.toggle("active", !isCanvas);
+        tabTrace.classList.toggle("active", isTrace);
+        miniAppPane.classList.toggle("hidden", !isMiniApp);
+        miniAppTools.classList.toggle("hidden", !isMiniApp);
         canvasPane.classList.toggle("hidden", !isCanvas);
         canvasTools.classList.toggle("hidden", !isCanvas);
-        tracePane.classList.toggle("hidden", isCanvas);
-        if (!isCanvas) void refreshTrace();
+        tracePane.classList.toggle("hidden", !isTrace);
+        if (isTrace) void refreshTrace();
       }
+      tabMiniApp.addEventListener("click", () => setTab("miniapp"));
       tabCanvas.addEventListener("click", () => setTab("canvas"));
       tabTrace.addEventListener("click", () => setTab("trace"));
+
+      reloadMiniAppBtn.addEventListener("click", () => {
+        void refreshMiniApp();
+      });
+
+      miniAppLocaleBtn.addEventListener("click", () => {
+        activeLocale = activeLocale === "en" ? "zh-HK" : "en";
+        miniAppLocaleBtn.textContent = activeLocale;
+        if (miniAppMeta) {
+          tabMiniApp.textContent = (activeLocale === "zh-HK" && miniAppMeta.titleZh) ? miniAppMeta.titleZh : (miniAppMeta.title || "Mini-App");
+        }
+        renderMiniAppFrame();
+      });
+
+      toggleMiniAppSourceBtn.addEventListener("click", () => {
+        showMiniAppSource = !showMiniAppSource;
+        toggleMiniAppSourceBtn.textContent = showMiniAppSource ? "Preview" : "Source";
+        if (!miniAppHtml) return;
+        miniAppFrame.classList.toggle("hidden", showMiniAppSource);
+        miniAppSource.classList.toggle("hidden", !showMiniAppSource);
+      });
 
       toggleSourceBtn.addEventListener("click", () => {
         showSource = !showSource;
@@ -234,12 +503,14 @@ export function buildDevConsoleHtml(meta: {
         warnBanner.classList.add("hidden");
       });
 
-      function appendMessage(role, text, metaText, surfaces) {
+      function appendMessage(role, text, metaText, surfaces, messageId) {
         const empty = messagesEl.querySelector(".empty");
         if (empty) empty.remove();
         const div = document.createElement("div");
         div.className = "msg " + role;
-        div.textContent = text || "(empty reply)";
+        const textNode = document.createElement("div");
+        textNode.textContent = text || "(empty reply)";
+        div.appendChild(textNode);
         if (Array.isArray(surfaces) && surfaces.length > 0) {
           for (const s of surfaces) {
             const card = document.createElement("div");
@@ -253,10 +524,23 @@ export function buildDevConsoleHtml(meta: {
             div.appendChild(card);
           }
         }
-        if (metaText) {
+        if (metaText || (role === "assistant" && miniAppHtml)) {
           const m = document.createElement("div");
           m.className = "meta";
-          m.textContent = metaText;
+          const span = document.createElement("span");
+          span.textContent = metaText || "";
+          m.appendChild(span);
+          if (role === "assistant" && miniAppHtml) {
+            const sendToAppBtn = document.createElement("button");
+            sendToAppBtn.type = "button";
+            sendToAppBtn.className = "msg-action-btn";
+            sendToAppBtn.textContent = "Send to Mini-App";
+            sendToAppBtn.addEventListener("click", () => {
+              setTab("miniapp");
+              postHostMessageToMiniApp(text || "", "manual", messageId);
+            });
+            m.appendChild(sendToAppBtn);
+          }
           div.appendChild(m);
         }
         messagesEl.appendChild(div);
@@ -308,11 +592,9 @@ export function buildDevConsoleHtml(meta: {
         } catch {}
       }
 
-      chatForm.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const message = promptInput.value.trim();
+      async function sendPromptMessage(rawMessage) {
+        const message = String(rawMessage || "").trim();
         if (!message) return;
-        promptInput.value = "";
         sendBtn.disabled = true;
         appendMessage("user", message);
         try {
@@ -337,13 +619,18 @@ export function buildDevConsoleHtml(meta: {
           if (Array.isArray(data.toolsCalled) && data.toolsCalled.length > 0) {
             parts.push(data.toolsCalled.length + " tool(s)");
           }
-          appendMessage("assistant", data.reply || "", parts.join(" · "), data.surfacePayloads);
+          const messageId = "dev_msg_" + (++turnSeq);
+          appendMessage("assistant", data.reply || "", parts.join(" · "), data.surfacePayloads, messageId);
+          if (miniAppHtml && data.reply) {
+            postHostMessageToMiniApp(data.reply, "auto", messageId);
+          }
 
           if (data.artifact && typeof data.artifact.html === "string" && data.artifact.html.trim()) {
             lastHtml = data.artifact.html;
             canvasEmpty.classList.add("hidden");
             canvasSource.textContent = lastHtml;
-            canvasFrame.srcdoc = injectCsp(lastHtml);
+            canvasToken = "canvas-" + (++canvasNonce) + "-" + Date.now();
+            canvasFrame.srcdoc = injectCspAndBridge(lastHtml, canvasToken, activeLocale);
             canvasFrame.classList.toggle("hidden", showSource);
             canvasSource.classList.toggle("hidden", !showSource);
             if (Array.isArray(data.canvasSandboxWarnings) && data.canvasSandboxWarnings.length > 0) {
@@ -360,6 +647,118 @@ export function buildDevConsoleHtml(meta: {
           sendBtn.disabled = false;
           promptInput.focus();
         }
+      }
+
+      window.addEventListener("message", (event) => {
+        const data = event.data;
+        if (!data || typeof data !== "object") return;
+        const fromMiniApp = Boolean(miniAppFrame.contentWindow && event.source === miniAppFrame.contentWindow && data.token === miniAppToken);
+        const fromCanvas = Boolean(canvasFrame.contentWindow && event.source === canvasFrame.contentWindow && data.token === canvasToken);
+        if (!fromMiniApp && !fromCanvas) return;
+
+        if (fromMiniApp && data.type === "agenticos:canvas-ready") {
+          miniAppReady = true;
+          if (pendingHostMessage) {
+            const queued = pendingHostMessage;
+            pendingHostMessage = null;
+            miniAppFrame.contentWindow.postMessage(
+              { type: "agenticos:host-message", token: miniAppToken, message: queued },
+              "*",
+            );
+          }
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-storage" && typeof data.requestId === "string" && typeof data.key === "string") {
+          const storagePrefix = "agenticos.dev.storage." + ${JSON.stringify(meta.slug)} + "." + threadId + ".";
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          try {
+            if (data.op === "get") {
+              const rawVal = window.localStorage.getItem(storagePrefix + data.key);
+              replyTarget.postMessage({ type: "agenticos:canvas-storage-result", token: replyToken, requestId: data.requestId, ok: true, value: rawVal === null ? null : JSON.parse(rawVal) }, "*");
+            } else if (data.op === "set") {
+              window.localStorage.setItem(storagePrefix + data.key, JSON.stringify(data.value === undefined ? null : data.value));
+              replyTarget.postMessage({ type: "agenticos:canvas-storage-result", token: replyToken, requestId: data.requestId, ok: true }, "*");
+            } else if (data.op === "delete") {
+              window.localStorage.removeItem(storagePrefix + data.key);
+              replyTarget.postMessage({ type: "agenticos:canvas-storage-result", token: replyToken, requestId: data.requestId, ok: true }, "*");
+            }
+          } catch (err) {
+            replyTarget.postMessage({ type: "agenticos:canvas-storage-result", token: replyToken, requestId: data.requestId, ok: false, error: err && err.message ? err.message : "Storage error" }, "*");
+          }
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-call-function" && typeof data.requestId === "string" && typeof data.name === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          void fetch("/mini-app/functions/" + encodeURIComponent(data.name), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ args: data.args && typeof data.args === "object" ? data.args : {} }),
+          })
+            .then((r) => r.json())
+            .then((res) => {
+              replyTarget.postMessage(
+                res && res.ok
+                  ? { type: "agenticos:canvas-call-function-result", token: replyToken, requestId: data.requestId, ok: true, value: res.value }
+                  : { type: "agenticos:canvas-call-function-result", token: replyToken, requestId: data.requestId, ok: false, error: (res && res.error) || "Function call failed" },
+                "*",
+              );
+            })
+            .catch((err) => {
+              replyTarget.postMessage(
+                { type: "agenticos:canvas-call-function-result", token: replyToken, requestId: data.requestId, ok: false, error: err && err.message ? err.message : "Function call failed" },
+                "*",
+              );
+            });
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-fetch-asset" && typeof data.requestId === "string" && typeof data.name === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          const assetMap = miniAppMeta && miniAppMeta.assets && typeof miniAppMeta.assets === "object" ? miniAppMeta.assets : null;
+          if (!assetMap || !Object.prototype.hasOwnProperty.call(assetMap, data.name)) {
+            replyTarget.postMessage({ type: "agenticos:canvas-fetch-asset-result", token: replyToken, requestId: data.requestId, ok: false, error: "Asset not declared on this Mini-App." }, "*");
+            return;
+          }
+          void fetch(assetMap[data.name])
+            .then((r) => {
+              if (!r.ok) throw new Error("HTTP " + r.status);
+              return r.arrayBuffer();
+            })
+            .then((buffer) => {
+              replyTarget.postMessage({ type: "agenticos:canvas-fetch-asset-result", token: replyToken, requestId: data.requestId, ok: true, buffer }, "*");
+            })
+            .catch((err) => {
+              replyTarget.postMessage({ type: "agenticos:canvas-fetch-asset-result", token: replyToken, requestId: data.requestId, ok: false, error: err && err.message ? err.message : "Asset fetch failed" }, "*");
+            });
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-action" && typeof data.action === "string") {
+          const cleanAction = data.action.trim();
+          if (!/^[a-zA-Z0-9_.:-]{1,80}$/.test(cleanAction)) return;
+          const cleanLabel = typeof data.label === "string" && data.label.trim() ? data.label.trim().slice(0, 140) : undefined;
+          const safePayload = data.payload && typeof data.payload === "object" && !Array.isArray(data.payload) ? data.payload : undefined;
+          const resolved = resolveMiniAppAction({ action: cleanAction, label: cleanLabel, payload: safePayload });
+          if (resolved.mode === "prefill") {
+            promptInput.value = resolved.promptText;
+            promptInput.focus();
+          } else if (!sendBtn.disabled) {
+            void sendPromptMessage(resolved.promptText);
+          }
+        }
+      });
+
+      chatForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const message = promptInput.value.trim();
+        if (!message) return;
+        promptInput.value = "";
+        await sendPromptMessage(message);
       });
 
       promptInput.addEventListener("keydown", (ev) => {
@@ -378,6 +777,7 @@ export function buildDevConsoleHtml(meta: {
               reloadPill.className = "pill ok";
               reloadPill.textContent = "Reloaded #" + info.reloadCount;
               reloadBanner.classList.add("hidden");
+              void refreshMiniApp();
             } else {
               reloadPill.className = "pill err";
               reloadPill.textContent = "Reload error";
@@ -387,6 +787,8 @@ export function buildDevConsoleHtml(meta: {
           } catch {}
         });
       } catch {}
+
+      void refreshMiniApp();
     })();
   </script>
 </body>

@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,8 +15,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { isDirectCliEntry } from "./bin.js";
 import { EXIT_CODES, runCli } from "./cli.js";
 import { readCredentials, resolveCredentialsPath } from "./config.js";
+import { avatarCommand } from "./commands/avatar.js";
 import { earningsCommand } from "./commands/earnings.js";
 import { evalCommand } from "./commands/eval.js";
+import { fnTestCommand } from "./commands/fn.js";
 import { INIT_TEMPLATES, initCommand } from "./commands/init.js";
 import { listCommand } from "./commands/list.js";
 import { loginCommand } from "./commands/login.js";
@@ -23,9 +26,12 @@ import { formatLogsReport } from "./commands/logs.js";
 import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
 import { pullCommand } from "./commands/pull.js";
 import { parseExpiresHours, previewCommand } from "./commands/preview.js";
+import { ratingsCommand } from "./commands/ratings.js";
 import { testCommand } from "./commands/test.js";
 import { trainCommand } from "./commands/train.js";
 import { validateCommand } from "./commands/validate.js";
+import { widgetCommand } from "./commands/widget.js";
+import { bundlePartnerFunction } from "./function-bundler.js";
 import { MANIFEST_FILENAME, specialistManifestSchema } from "./manifest.js";
 
 const tempDirs: string[] = [];
@@ -1473,18 +1479,18 @@ describe("partner-cli commands & end-to-end workflows", () => {
       googleDrive: true,
     });
     expect(
-      (publishedBody as { bundle?: { manifest?: { capabilities?: unknown } } } | null)?.bundle
-        ?.manifest?.capabilities,
-    ).toEqual({
-      memory: false,
-      webBrowsing: true,
-      interactiveCanvas: false,
-      actionCards: false,
-      mediaGeneration: true,
-      fileReading: true,
-      email: true,
-      googleDrive: true,
-    });
+      (
+        publishedBody as {
+          bundle?: { manifest?: unknown; evalSummary?: unknown; files?: unknown[] };
+        } | null
+      )?.bundle?.manifest,
+    ).toBeUndefined();
+    expect(
+      (publishedBody as { bundle?: { evalSummary?: unknown } } | null)?.bundle?.evalSummary,
+    ).toBeUndefined();
+    expect(
+      Array.isArray((publishedBody as { bundle?: { files?: unknown[] } } | null)?.bundle?.files),
+    ).toBe(true);
 
     // 4. pull requests ?includeCapabilities=1 and persists capabilities to disk
     const pulled = await pullCommand({
@@ -1575,6 +1581,60 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(result.valid).toBe(true);
     expect(result.manifest?.capabilities?.socialMedia).toBe(true);
     expect(result.manifest?.capabilities?.metaAds).toBe(true);
+  });
+
+  it("validates searchConsole and pageSpeed capability flags in specialist manifests", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, "prompt.md"),
+      "You are a Hong Kong SEO specialist who reviews Search Console performance and Core Web Vitals before recommending fixes.",
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "evals.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [
+          {
+            id: "basic",
+            name: "basic",
+            input: "Audit SEO performance",
+            assert: { contains: ["SEO"] },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        slug: "seo-vitals-bot",
+        roleId: "seo-vitals-bot",
+        name: "SEO Vitals Bot",
+        category: "marketing",
+        summary: "Reads Search Console metrics and PageSpeed Core Web Vitals.",
+        promptFile: "prompt.md",
+        skills: [],
+        tools: [],
+        memory: { thread: true, longTerm: true, bundle: true },
+        evalsFile: "evals.json",
+        capabilities: {
+          memory: true,
+          webBrowsing: false,
+          interactiveCanvas: true,
+          fileReading: false,
+          searchConsole: true,
+          pageSpeed: true,
+        },
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+      }),
+      "utf8",
+    );
+    const result = await validateCommand({ dir });
+    expect(result.errors).toEqual([]);
+    expect(result.valid).toBe(true);
+    expect(result.manifest?.capabilities?.searchConsole).toBe(true);
+    expect(result.manifest?.capabilities?.pageSpeed).toBe(true);
   });
 
   it("validates manifests with localized EN and zhHk starterPrompts", async () => {
@@ -2433,9 +2493,9 @@ describe("previewCommand and CLI preview subcommands", () => {
     const manifestPath = join(specDir, "agenticos.specialist.json");
     const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
 
-    writeFileSync(
-      manifestPath,
-      JSON.stringify({
+    // Non-GET http_get methods are strictly rejected by manifest schema (aligned with runtime partnerHttpGetToolSchema)
+    expect(
+      specialistManifestSchema.safeParse({
         ...baseManifest,
         tools: [
           {
@@ -2445,6 +2505,29 @@ describe("previewCommand and CLI preview subcommands", () => {
             transport: "http_get",
             method: "POST",
           },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      specialistManifestSchema.safeParse({
+        ...baseManifest,
+        tools: [
+          {
+            name: "good_get",
+            description: "Read-only tool",
+            endpoint: "https://shop.example.com/items",
+            transport: "http_get",
+            method: "GET",
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        ...baseManifest,
+        tools: [
           {
             name: "bad_private",
             description: "Private IP",
@@ -2462,13 +2545,12 @@ describe("previewCommand and CLI preview subcommands", () => {
     );
     const badResult = validateCommand({ dir: specDir });
     expect(badResult.valid).toBe(false);
-    expect(badResult.errors.some((e) => e.includes("read-only GET"))).toBe(true);
     expect(badResult.errors.some((e) => e.includes("private or internal"))).toBe(true);
     expect(badResult.errors.some((e) => e.includes("templated URL placeholders"))).toBe(true);
 
-    // Oversized bundle rejected locally before hitting 512 KiB API cap
+    // Oversized bundle rejected locally before hitting API cap
     writeFileSync(manifestPath, JSON.stringify(baseManifest));
-    writeFileSync(join(specDir, "prompts/system.md"), `# Oversized\n${"x".repeat(520 * 1024)}\n`);
+    writeFileSync(join(specDir, "prompts/system.md"), `# Oversized\n${"x".repeat(920 * 1024)}\n`);
     const bigResult = validateCommand({ dir: specDir });
     expect(bigResult.valid).toBe(false);
     expect(bigResult.errors.some((e) => e.includes("upload limit"))).toBe(true);
@@ -3694,15 +3776,24 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(secretCheck.valid).toBe(false);
     expect(secretCheck.findings.length).toBeGreaterThan(0);
 
-    // Reject >32 KiB compiled JS output
+    // 40 KiB compiled JS output now passes under raised 256 KiB single-function cap
     writeFileSync(
       join(dir, "functions/quote.ts"),
-      `export default function run(): string { return "${"x".repeat(33_000)}"; }\n`,
+      `export default function run(): string { return "${"x".repeat(40_000)}"; }\n`,
+      "utf8",
+    );
+    const mediumOk = validateCommand({ dir });
+    expect(mediumOk.valid).toBe(true);
+
+    // Reject >256 KiB compiled JS output
+    writeFileSync(
+      join(dir, "functions/quote.ts"),
+      `export default function run(): string { return "${"x".repeat(263_000)}"; }\n`,
       "utf8",
     );
     const oversized = validateCommand({ dir });
     expect(oversized.valid).toBe(false);
-    expect(oversized.errors.some((e) => /32768 bytes/.test(e))).toBe(true);
+    expect(oversized.errors.some((e) => /262144 bytes/.test(e))).toBe(true);
 
     // Reject invalid TypeScript syntax
     writeFileSync(
@@ -3762,5 +3853,927 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(output).toContain(
       "lookup_fee [tool]  calls=2  ok=50%  p50=1100ms  p95=5000ms  err=timeout",
     );
+  });
+
+  it("warns when --live eval skips cases past MAX_LIVE_EVAL_CASES", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agenticos-cli-live-cap-"));
+    tempDirs.push(dir);
+    const { manifest } = initCommand({ targetDir: dir, slug: "live-cap-spec", template: "basic" });
+    const evalsPath = join(dir, manifest.evalsFile ?? "evals.json");
+    const cases = Array.from({ length: 11 }, (_, idx) => ({
+      id: `case-${idx + 1}`,
+      input: `Check prompt ${idx + 1}`,
+      assert: { minLength: 1 },
+    }));
+    writeFileSync(evalsPath, JSON.stringify({ passThreshold: 1, cases }, null, 2), "utf8");
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v2/partners/specialists")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialists: [{ id: "spec_cap_1", slug: "live-cap-spec", roleId: "live-cap-spec" }],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_cap_1/eval")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              evalRun: {
+                modelLabel: "test-model",
+                totalTokensUsed: 120,
+                cases: cases
+                  .slice(0, 10)
+                  .map((c) => ({ id: c.id, passed: true, replyPreview: "ok" })),
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runCli(["eval", "--live", "--dir", dir], {
+      env: {
+        AGENTICOS_API_KEY: "aosk_test_cap",
+        AGENTICOS_API_URL: "https://api.example.test",
+      },
+      fetchImpl: mockFetch,
+      io: {
+        stdout: (chunk: string) => stdout.push(chunk),
+        stderr: (chunk: string) => stderr.push(chunk),
+      },
+    });
+
+    expect(code).toBe(EXIT_CODES.OK);
+    expect(stdout.join("")).toContain("10/10");
+    expect(stderr.join("")).toContain("Suite defines 11 eval cases");
+    expect(stderr.join("")).toContain("1 skipped");
+    expect(stderr.join("")).toContain("agenticos test --draft");
+  });
+
+  it("skips dummy local static eval on publish --draft and --live while still enforcing local validate", async () => {
+    const dir = makeTempDir("aos-skip-local-eval-");
+    initCommand({ slug: "real-math-bot", targetDir: dir, template: "function-tool" });
+    writeFileSync(
+      join(dir, "evals/smoke.json"),
+      JSON.stringify(
+        {
+          passThreshold: 0.9,
+          cases: [
+            {
+              id: "real-calc",
+              input: "Calculate 3 items at 60 each",
+              assert: { contains: ["180"] },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    // Plain dry-run still runs local static eval and blocks on non-stub assertions
+    await expect(publishCommand({ dir, dryRun: true })).rejects.toThrow(
+      /Publish blocked by eval gate/,
+    );
+
+    let uploadBody: Record<string, unknown> | null = null;
+    const calledUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calledUrls.push(url);
+      if (url.endsWith("/v2/partners/specialists")) {
+        uploadBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            id: "spec_math_1",
+            data: { specialist: { id: "spec_math_1", evalPassed: false } },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_math_1/eval")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { eval: { passed: true, passRate: 1, totalCases: 1, passedCases: 1 } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_math_1/submit")) {
+        return new Response(
+          JSON.stringify({ ok: true, id: "spec_math_1", status: "pending_review" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    // --draft skips dummy local eval, deduplicates bundle.manifest, and succeeds
+    const draftRes = await publishCommand({
+      dir,
+      draft: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_draft1234",
+      fetchImpl: mockFetch,
+    });
+    expect(draftRes.status).toBe("draft");
+    expect(draftRes.evalSummary.skippedLocal).toBe(true);
+    expect(
+      (uploadBody as { bundle?: { manifest?: unknown } } | null)?.bundle?.manifest,
+    ).toBeUndefined();
+
+    // --live skips dummy local eval and relies on real server-side live eval
+    const liveRes = await publishCommand({
+      dir,
+      live: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pub1234",
+      fetchImpl: mockFetch,
+    });
+    expect(liveRes.status).toBe("pending_review");
+    expect(liveRes.evalSummary.passedCount).toBe(1);
+    expect(liveRes.evalSummary.total).toBe(1);
+    expect(calledUrls.some((u) => u.endsWith("/spec_math_1/eval"))).toBe(true);
+
+    // Local schema/security validate STILL blocks --draft and --live when a secret is leaked
+    writeFileSync(
+      join(dir, "prompts/system.md"),
+      "Do not leak sk-live-secret1234567890abcdef",
+      "utf8",
+    );
+    await expect(
+      publishCommand({
+        dir,
+        draft: true,
+        apiUrl: "https://api.example.test",
+        apiKey: "aosk_live_draft1234",
+        fetchImpl: mockFetch,
+      }),
+    ).rejects.toThrow(/Specialist validation failed/);
+  });
+
+  it("surfaces API error messages via readApiErrorMessage across publish, pull, and train", async () => {
+    const dir = makeTempDir("aos-api-errors-");
+    initCommand({ slug: "err-bot", targetDir: dir });
+
+    await expect(
+      publishCommand({
+        dir,
+        draft: true,
+        apiUrl: "https://api.example.test",
+        apiKey: "aosk_live_err1234",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: { code: "payload_too_large", message: "Request body exceeds 1 MiB cap." },
+            }),
+            { status: 413, headers: { "Content-Type": "application/json" } },
+          ),
+      }),
+    ).rejects.toThrow(/Request body exceeds 1 MiB cap\./);
+
+    await expect(
+      pullCommand({
+        slug: "err-bot",
+        dir: join(dir, "out"),
+        apiUrl: "https://api.example.test",
+        apiKey: "aosk_live_err1234",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: { code: "not_found", message: "Specialist err-bot was not found." },
+            }),
+            { status: 404, headers: { "Content-Type": "application/json" } },
+          ),
+      }),
+    ).rejects.toThrow(/Specialist err-bot was not found\./);
+
+    await expect(
+      trainCommand({
+        feedback: "Improve greeting",
+        dir,
+        apiUrl: "https://api.example.test",
+        apiKey: "aosk_live_err1234",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: { code: "rate_limited", message: "Trainer cooldown active for 30s." },
+            }),
+            { status: 429, headers: { "Content-Type": "application/json" } },
+          ),
+      }),
+    ).rejects.toThrow(/Trainer cooldown active for 30s\./);
+  });
+
+  it("roundtrips listing, pricing.plans (tasksIncluded), avatar binary, and presentation metadata on pull without orphan files", async () => {
+    const workspace = makeTempDir("aos-pull-rt-");
+    const existingDir = join(workspace, "existing-init");
+    initCommand({ slug: "roundtrip-pro", targetDir: existingDir, name: "Roundtrip Pro" });
+    const pngBytes = Buffer.from(
+      "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+      "hex",
+    );
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v2/partners/specialists/roundtrip-pro/bundle?includeCapabilities=1")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              specialistId: "spec_rt_1",
+              slug: "roundtrip-pro",
+              roleId: "roundtrip-pro",
+              name: "Roundtrip Pro",
+              status: "listed",
+              hasUnpublishedDraft: false,
+              avatar: {
+                path: "assets/logo.png",
+                url: "/v2/partners/specialists/roundtrip-pro/avatar",
+                publicUrl: "/v2/marketplace/specialists/roundtrip-pro/avatar?v=avatar-abc.png",
+                contentType: "image/png",
+              },
+              manifest: {
+                slug: "roundtrip-pro",
+                roleId: "roundtrip-pro",
+                name: "Roundtrip Pro",
+                version: "1.2.0",
+                category: "business",
+                publisherName: "Acme Studio",
+                publisherUrl: "https://acme.example.hk",
+                sampleShareId: "sh_0123456789abcdef01234567",
+                summary: "Roundtrip verification specialist.",
+                promptFile: "prompt.md",
+                skills: ["skills/checklist.md"],
+                tools: [],
+                memory: { thread: true, longTerm: true, bundle: true },
+                listing: {
+                  searchAliases: ["roundtrip", "資料同步"],
+                  pairedSlugs: ["invoice-maker"],
+                  en: { metaTitle: "Roundtrip Pro | AgenticOS", cardLabel: "Roundtrip" },
+                },
+                pricing: {
+                  mode: "per_task",
+                  priceCents: 3900,
+                  currency: "HKD",
+                  plans: [
+                    {
+                      mode: "per_task",
+                      priceCents: 3900,
+                      currency: "HKD",
+                      isDefault: true,
+                      tasksIncluded: 5,
+                    },
+                  ],
+                },
+                evalsFile: "evals.json",
+              },
+              files: [
+                { path: "prompt.md", content: "# Roundtrip Pro\nUpdated prompt from server.\n" },
+                { path: "skills/checklist.md", content: "# Checklist\n- Verify roundtrip.\n" },
+                {
+                  path: "evals.json",
+                  content: JSON.stringify({
+                    passThreshold: 0.8,
+                    cases: [
+                      {
+                        id: "c1",
+                        input: "Check",
+                        assert: { contains: ["Roundtrip Pro"] },
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v2/partners/specialists/roundtrip-pro/avatar")) {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    // Pulling with --force into existing init directory preserves prompts/system.md & evals/smoke.json (no orphan prompt.md/evals.json)
+    const pulled = await pullCommand({
+      slug: "roundtrip-pro",
+      dir: existingDir,
+      force: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pull1234",
+      fetchImpl: mockFetch,
+    });
+    expect(pulled.manifest.promptFile).toBe("prompts/system.md");
+    expect(pulled.manifest.evalsFile).toBe("evals/smoke.json");
+    expect(pulled.manifest.avatar).toBe("assets/logo.png");
+    expect(pulled.manifest.publisherName).toBe("Acme Studio");
+    expect(pulled.manifest.publisherUrl).toBe("https://acme.example.hk");
+    expect(pulled.manifest.sampleShareId).toBe("sh_0123456789abcdef01234567");
+    expect(pulled.manifest.listing?.searchAliases).toEqual(["roundtrip", "資料同步"]);
+    expect(pulled.manifest.pricing.plans?.[0]?.tasksIncluded).toBe(5);
+    expect(existsSync(join(existingDir, "prompt.md"))).toBe(false);
+    expect(existsSync(join(existingDir, "evals.json"))).toBe(false);
+    expect(readFileSync(join(existingDir, "prompts/system.md"), "utf8")).toContain(
+      "Updated prompt from server.",
+    );
+    expect(readFileSync(join(existingDir, "assets/logo.png"))).toEqual(pngBytes);
+    expect(validateCommand({ dir: existingDir }).valid).toBe(true);
+
+    // Invalid presentation fields are rejected by specialistManifestSchema
+    expect(
+      specialistManifestSchema.safeParse({
+        ...pulled.manifest,
+        publisherName: "owner@example.com",
+      }).success,
+    ).toBe(false);
+    expect(
+      specialistManifestSchema.safeParse({
+        ...pulled.manifest,
+        publisherUrl: "http://localhost:3000",
+      }).success,
+    ).toBe(false);
+    expect(
+      specialistManifestSchema.safeParse({
+        ...pulled.manifest,
+        sampleShareId: "not_a_share_id",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("bundles local relative-import helpers (.ts/.mjs/.json), enforces 512 KiB total function cap, and executes agenticos fn test locally and --live", async () => {
+    const dir = makeTempDir("aos-fn-bundle-");
+    initCommand({
+      slug: "bundled-calc",
+      targetDir: dir,
+      name: "Bundled Calc",
+      template: "function-tool",
+    });
+
+    mkdirSync(join(dir, "functions/helpers"), { recursive: true });
+    writeFileSync(
+      join(dir, "functions/helpers/rates.json"),
+      JSON.stringify({ taxRate: 0.08, discountCap: 25 }),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "functions/helpers/math.ts"),
+      [
+        'import rates from "./rates.json";',
+        "export const DEFAULT_TAX = rates.taxRate;",
+        "export function round2(n: number): number {",
+        "  return Number(n.toFixed(2));",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "functions/quote.ts"),
+      [
+        'import { DEFAULT_TAX, round2 } from "./helpers/math.ts";',
+        'import rates from "./helpers/rates.json";',
+        "export function run(input: { amount: number }) {",
+        '  console.log("calc", input.amount);',
+        "  const tax = round2(input.amount * DEFAULT_TAX);",
+        "  return { subtotal: input.amount, tax, total: round2(input.amount + tax), cap: rates.discountCap };",
+        "}",
+        "export default run;",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      functions: Array<Record<string, unknown>>;
+    };
+    manifest.functions = [
+      {
+        name: "compute_quote",
+        description: "Compute taxed quote with local helpers.",
+        entry: "functions/quote.ts",
+        billing: { mode: "per_call", maxFeeTokens: 2000, defaultFeeTokens: 500 },
+      },
+    ];
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+    const validation = validateCommand({ dir });
+    expect(validation.valid).toBe(true);
+    expect(validation.filesChecked).toContain("functions/helpers/math.ts");
+    expect(validation.filesChecked).toContain("functions/helpers/rates.json");
+
+    const bundled = bundlePartnerFunction(dir, "functions/quote.ts");
+    expect(bundled.bundled).toBe(true);
+    expect(bundled.transpiled).toBe(true);
+    expect(bundled.code).not.toContain("./helpers/math.ts");
+
+    // Local VM execution matches partner-functions.ts harness
+    const localRun = await fnTestCommand({
+      name: "compute_quote",
+      argsJson: '{"amount": 250}',
+      dir,
+    });
+    expect(localRun.mode).toBe("local");
+    expect(localRun.ok).toBe(true);
+    expect(localRun.value).toEqual({ subtotal: 250, tax: 20, total: 270, cap: 25 });
+    expect(localRun.logs).toEqual(["calc 250"]);
+
+    // Remote --live execution posts bundled code to /v2/partners/studio/specialists/:id/functions/test
+    const postedBodies: Array<Record<string, unknown>> = [];
+    const liveRun = await fnTestCommand({
+      name: "compute_quote",
+      argsJson: '{"amount": 100}',
+      live: true,
+      dir,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_fntest1234",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/v2/partners/specialists")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: { specialists: [{ id: "spec_fn_1", slug: "bundled-calc" }] },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/v2/partners/studio/specialists/spec_fn_1/functions/test")) {
+          postedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                ok: true,
+                value: { subtotal: 100, tax: 8, total: 108, cap: 25 },
+                logs: ["calc 100"],
+                content: "ok",
+                latencyMs: 12,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    expect(liveRun.mode).toBe("live");
+    expect(liveRun.ok).toBe(true);
+    expect(liveRun.value).toEqual({ subtotal: 100, tax: 8, total: 108, cap: 25 });
+    expect(postedBodies[0]?.name).toBe("compute_quote");
+    expect(typeof postedBodies[0]?.code).toBe("string");
+
+    // Secrets inside local helper files are caught by validateCommand
+    writeFileSync(
+      join(dir, "functions/helpers/math.ts"),
+      'export const DEFAULT_TAX = 0.08; export const LEAK = "sk-live-secret1234567890"; export const round2 = (n: number) => n;\n',
+      "utf8",
+    );
+    const leaked = validateCommand({ dir });
+    expect(leaked.valid).toBe(false);
+    expect(leaked.findings.length).toBeGreaterThan(0);
+
+    // Reject bare/external npm imports clearly
+    writeFileSync(
+      join(dir, "functions/helpers/math.ts"),
+      'import lodash from "lodash"; export const DEFAULT_TAX = 0.08; export const round2 = (n: number) => lodash.round(n);\n',
+      "utf8",
+    );
+    const bareErr = validateCommand({ dir });
+    expect(bareErr.valid).toBe(false);
+    expect(bareErr.errors.some((e) => /External or bare import/i.test(e))).toBe(true);
+
+    // Enforce 512 KiB total cap across multiple <=256 KiB functions
+    writeFileSync(
+      join(dir, "functions/big1.js"),
+      `export default () => "${"a".repeat(220_000)}";\n`,
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "functions/big2.js"),
+      `export default () => "${"b".repeat(220_000)}";\n`,
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "functions/big3.js"),
+      `export default () => "${"c".repeat(120_000)}";\n`,
+      "utf8",
+    );
+    manifest.functions = [
+      { name: "big1", description: "Big 1", entry: "functions/big1.js" },
+      { name: "big2", description: "Big 2", entry: "functions/big2.js" },
+      { name: "big3", description: "Big 3", entry: "functions/big3.js" },
+    ];
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    const totalCapCheck = validateCommand({ dir });
+    expect(totalCapCheck.valid).toBe(false);
+    expect(totalCapCheck.errors.some((e) => /524288/.test(e))).toBe(true);
+  });
+
+  it("validates, uploads, and pulls miniApp.assets[] binaries with strict MIME/magic-byte checks", async () => {
+    const dir = makeTempDir("aos-miniapp-assets-");
+    initCommand({
+      slug: "wasm-studio",
+      targetDir: dir,
+      name: "WASM Studio",
+      template: "mini-app",
+    });
+
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const svgContent =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+    mkdirSync(join(dir, "app/assets"), { recursive: true });
+    writeFileSync(join(dir, "app/assets/engine.wasm"), wasmBytes);
+    writeFileSync(join(dir, "app/assets/icon.svg"), svgContent, "utf8");
+
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    manifest.miniApp = {
+      title: "WASM Studio",
+      entry: "app/index.html",
+      autoOpen: true,
+      assets: ["app/assets/engine.wasm", "app/assets/icon.svg"],
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+    expect(validateCommand({ dir }).valid).toBe(true);
+
+    // Reject script injection inside SVG asset
+    writeFileSync(
+      join(dir, "app/assets/icon.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      "utf8",
+    );
+    const badSvg = validateCommand({ dir });
+    expect(badSvg.valid).toBe(false);
+    expect(badSvg.errors.some((e) => /SVG Mini-App asset/i.test(e))).toBe(true);
+    writeFileSync(join(dir, "app/assets/icon.svg"), svgContent, "utf8");
+
+    // Reject corrupt WASM magic bytes
+    writeFileSync(join(dir, "app/assets/engine.wasm"), new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
+    const badWasm = validateCommand({ dir });
+    expect(badWasm.valid).toBe(false);
+    expect(badWasm.errors.some((e) => /WebAssembly/i.test(e))).toBe(true);
+    writeFileSync(join(dir, "app/assets/engine.wasm"), wasmBytes);
+
+    // Publish --draft uploads each asset to /mini-app/assets?draft=1
+    const uploadedAssets: string[] = [];
+    const pub = await publishCommand({
+      dir,
+      draft: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_assets1234",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/v2/partners/specialists")) {
+          return new Response(
+            JSON.stringify({ ok: true, id: "spec_wasm_1", slug: "wasm-studio" }),
+            { status: 201 },
+          );
+        }
+        if (url.includes("/v2/partners/specialists/spec_wasm_1/mini-app/assets?draft=1")) {
+          const form = init?.body as FormData;
+          uploadedAssets.push(String(form.get("name")));
+          return new Response(
+            JSON.stringify({ ok: true, data: { asset: { name: form.get("name") } } }),
+            {
+              status: 200,
+            },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    expect(pub.status).toBe("draft");
+    expect(uploadedAssets).toEqual(["engine.wasm", "icon.svg"]);
+
+    // Pull downloads miniAppAssets[] binaries cleanly
+    const pullDir = makeTempDir("aos-miniapp-pull-");
+    const pulled = await pullCommand({
+      slug: "wasm-studio",
+      dir: pullDir,
+      force: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_assets1234",
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/bundle")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                specialistId: "spec_wasm_1",
+                slug: "wasm-studio",
+                roleId: "wasm-studio",
+                name: "WASM Studio",
+                status: "draft",
+                miniAppAssets: [
+                  {
+                    name: "engine.wasm",
+                    path: "app/assets/engine.wasm",
+                    url: "/v2/partners/specialists/wasm-studio/mini-app/assets/engine.wasm",
+                    contentType: "application/wasm",
+                  },
+                ],
+                manifest: {
+                  ...manifest,
+                  miniApp: {
+                    title: "WASM Studio",
+                    entry: "app/index.html",
+                    autoOpen: true,
+                    assets: ["app/assets/engine.wasm"],
+                  },
+                },
+                files: [
+                  { path: "prompts/system.md", content: "# WASM Studio\n" },
+                  { path: "skills/checklist.md", content: "# Checklist\n- Ready\n" },
+                  {
+                    path: "app/index.html",
+                    content: "<!doctype html><html><body>ok</body></html>",
+                  },
+                  {
+                    path: "evals/smoke.json",
+                    content: JSON.stringify({
+                      cases: [{ id: "c1", input: "Hi", assert: { contains: ["WASM"] } }],
+                    }),
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/mini-app/assets/engine.wasm")) {
+          return new Response(wasmBytes, {
+            status: 200,
+            headers: { "Content-Type": "application/wasm" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    expect(pulled.filesWritten).toContain("app/assets/engine.wasm");
+    expect(readFileSync(join(pullDir, "app/assets/engine.wasm"))).toEqual(Buffer.from(wasmBytes));
+  });
+
+  it("supports capabilities.connectors[], init --currency, schema-backed canvas-report scaffold, avatar, widget, and ratings CLI commands", async () => {
+    const dir = makeTempDir("aos-parity-");
+    // Default currency is neutral USD; --currency overrides cleanly
+    const defaultInit = initCommand({
+      slug: "global-report",
+      targetDir: join(dir, "default"),
+      template: "canvas-report",
+    });
+    expect(defaultInit.manifest.pricing.currency).toBe("USD");
+    expect(validateCommand({ dir: join(dir, "default") }).valid).toBe(true);
+    const tplHtml = readFileSync(join(dir, "default/templates/report.html"), "utf8");
+    expect(tplHtml).toContain('<script type="application/json" id="canvas-schema">');
+    expect(tplHtml).toContain('<script type="application/json" id="canvas-data">');
+    expect(tplHtml).toContain("data-canvas-action=");
+
+    const eurInit = initCommand({
+      slug: "eu-advisor",
+      targetDir: join(dir, "eur"),
+      currency: "eur",
+    });
+    expect(eurInit.manifest.pricing.currency).toBe("EUR");
+
+    // capabilities.connectors[] coexists cleanly with legacy booleans
+    const manifestPath = join(dir, "eur", MANIFEST_FILENAME);
+    const eurManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    eurManifest.capabilities = {
+      interactiveCanvas: true,
+      actionCards: true,
+      connectors: ["gmail", "google_drive", "meta_ads"],
+      socialMedia: true,
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(eurManifest, null, 2)}\n`, "utf8");
+    expect(validateCommand({ dir: join(dir, "eur") }).valid).toBe(true);
+
+    // avatar set / delete, widget get/set/rotate-key, and ratings
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const avatarFile = join(dir, "avatar.png");
+    writeFileSync(avatarFile, pngBytes);
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/v2/partners/specialists") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { specialists: [{ id: "spec_p1", slug: "eu-advisor" }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/specialists/spec_p1/avatar") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { avatarUrl: "/v2/marketplace/specialists/eu-advisor/avatar?v=abc" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/specialists/spec_p1/avatar") && method === "DELETE") {
+        return new Response(JSON.stringify({ ok: true, data: { avatarUrl: null } }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/specialists/spec_p1/widget") && (method === "GET" || method === "PUT")) {
+        const parsedBody =
+          method === "PUT" && init?.body
+            ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+            : {};
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              widget: {
+                id: "wgt_1",
+                specialistId: "spec_p1",
+                roleId: "eu-advisor",
+                widgetKey: "wgt_pub_1234567890ab",
+                enabled: parsedBody.enabled ?? false,
+                allowedOrigins: parsedBody.allowedOrigins ?? ["https://eu.example.com"],
+                authMode: parsedBody.authMode ?? "turnstile",
+                hasHmacSecret: false,
+                hmacSecretPrefix: null,
+                dailyTokenCap: 100000,
+                rateLimitPerHour: 30,
+                label: "Ask EU Advisor",
+                greeting: "Hello",
+                position: "bottom-right",
+                accentColor: "#16181d",
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/specialists/spec_p1/widget/rotate-key") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              widget: {
+                id: "wgt_1",
+                specialistId: "spec_p1",
+                roleId: "eu-advisor",
+                widgetKey: "wgt_pub_rotated12345",
+                enabled: true,
+                allowedOrigins: ["https://eu.example.com"],
+                authMode: "hmac",
+                hasHmacSecret: true,
+                hmacSecretPrefix: "wgt_sec_123456…",
+                dailyTokenCap: 100000,
+                rateLimitPerHour: 30,
+                label: "Ask EU Advisor",
+                greeting: "Hello",
+                position: "bottom-right",
+                accentColor: "#16181d",
+              },
+              hmacSecret: "wgt_sec_test_secret_value_0123456789",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v2/partners/studio/specialists/spec_p1/ratings") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              summary: {
+                avg: 4.8,
+                count: 5,
+                publicCount: 4,
+                distribution: { "1": 0, "2": 0, "3": 0, "4": 1, "5": 4 },
+              },
+              ratings: [
+                {
+                  id: "rat_1",
+                  stars: 5,
+                  tags: ["accurate"],
+                  comment: "Great report!",
+                  isPublic: true,
+                  specialistVersion: "0.1.0",
+                  turnCount: 3,
+                  tokensSpent: 1200,
+                  createdAt: 1700000000000,
+                  updatedAt: 1700000000000,
+                },
+              ],
+              feedbackReports: [],
+              responseFeedback: { up: 9, down: 1, helpfulRate: 0.9 },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const avSet = await avatarCommand({
+      action: "set",
+      filePath: avatarFile,
+      slug: "eu-advisor",
+      draft: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_parity123",
+      fetchImpl: mockFetch,
+    });
+    expect(avSet.avatarUrl).toContain("/avatar");
+    const avDel = await avatarCommand({
+      action: "delete",
+      slug: "eu-advisor",
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_parity123",
+      fetchImpl: mockFetch,
+    });
+    expect(avDel.avatarUrl).toBeNull();
+
+    const wSet = await widgetCommand({
+      action: "set",
+      slug: "eu-advisor",
+      enabled: true,
+      allowedOrigins: ["https://eu.example.com"],
+      authMode: "turnstile",
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_parity123",
+      fetchImpl: mockFetch,
+    });
+    expect(wSet.widget.enabled).toBe(true);
+
+    const wRot = await widgetCommand({
+      action: "rotate-key",
+      slug: "eu-advisor",
+      rotateHmacSecret: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_parity123",
+      fetchImpl: mockFetch,
+    });
+    expect(wRot.hmacSecret).toContain("wgt_sec_");
+
+    const rat = await ratingsCommand({
+      slug: "eu-advisor",
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_parity123",
+      fetchImpl: mockFetch,
+    });
+    expect(rat.summary.avg).toBe(4.8);
+    expect(rat.ratings).toHaveLength(1);
+
+    // Verify runCli dispatches ratings --json cleanly
+    let stdoutBuf = "";
+    const exitCode = await runCli(
+      [
+        "ratings",
+        "eu-advisor",
+        "--json",
+        "--api-url",
+        "https://api.example.test",
+        "--api-key",
+        "aosk_live_parity123",
+      ],
+      {
+        io: {
+          stdout: (c) => {
+            stdoutBuf += c;
+          },
+          stderr: () => {},
+        },
+        fetchImpl: mockFetch,
+      },
+    );
+    expect(exitCode).toBe(EXIT_CODES.OK);
+    expect(JSON.parse(stdoutBuf)).toMatchObject({
+      ok: true,
+      command: "ratings",
+      slug: "eu-advisor",
+    });
   });
 });

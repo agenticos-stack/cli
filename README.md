@@ -23,46 +23,90 @@ Create, validate, test, run, and publish a specialist:
 # 1. Authenticate with your Partner API key or email OTP
 agenticos login --api-key "aosk_..." --verify
 
-# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app)
-agenticos init hk-grant-advisor --name "HK Grant Advisor" --category finance --template tool-api
-cd hk-grant-advisor
+# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app, --currency USD)
+agenticos init quote-studio --name "Quote Studio" --category operations --template function-tool --currency USD
+cd quote-studio
 
-# 3. Validate manifest, contained files, SSRF rules, bundle cap, and security rules
+# 3. Validate manifest, contained files, bundled functions, Mini-App assets, SSRF rules, bundle cap, and security rules
 agenticos validate
 
-# 4. Run smoke evals (or --live --judge --trace against the real LLM with optional mocks)
+# 4. Test bundled functions locally in isolated Node VM (or remotely with --live)
+agenticos fn test calculate_quote --args '{"unitPrice":100,"quantity":3}'
+agenticos fn test calculate_quote --args '{"unitPrice":100,"quantity":3}' --live
+
+# 5. Run smoke evals (or --live --judge --trace against the real LLM with optional mocks)
 agenticos eval
 
-# 5. Start the hot-reloading Dev Console UI, /trace inspector, and Streamable HTTP MCP server
-#    (auto-uses Cloud LLM when logged in; pass --offline for deterministic stub mode;
-#     pass --tunnel to relay local HTTP/MCP APIs during cloud dev turns)
-agenticos dev --tunnel http://127.0.0.1:3001
+# 6. Start the hot-reloading Dev Console UI (with live Mini-App, Canvas, and Trace tabs), /chat & MCP (/mcp)
+agenticos dev
 
-# 6. Verify deterministic bundle + SHA-256 checksum, save draft, test live, train, or publish
+# 7. Verify deterministic bundle + SHA-256 checksum, save draft, test live, train, or publish
 agenticos publish --dry-run
 agenticos publish --draft
-agenticos test "Summarize SME BUD Fund readiness" --draft
-agenticos train "Make tone more concise and add a TVP check" --apply
+agenticos test "Calculate a quote for 3 units at 100" --draft
+agenticos train "Make tone more concise and highlight tax breakdown" --apply
 agenticos publish
 
-# 7. Pull an existing specialist (including unpublished draft if present)
-agenticos pull hk-grant-advisor
+# 8. Pull an existing specialist (including unpublished draft, avatar, and Mini-App assets)
+agenticos pull quote-studio
 
-# 8. Manage secrets, logs, account, keys, specialists, tool probes, and 80/20 payout summary
+# 9. Manage avatars, widgets, ratings, secrets, logs, keys, specialists, tool probes, and 80/20 payouts
+agenticos avatar set ./assets/avatar.png
+agenticos widget get
+agenticos widget set --enabled true --origin https://app.example.com --auth-mode turnstile
+agenticos widget rotate-key --hmac-secret
+agenticos ratings
 agenticos secrets set VENDOR_API_KEY --host api.vendor.example --value-env VENDOR_TOKEN
-agenticos secrets list
 agenticos logs --window 7d --status failed --limit 20
 agenticos whoami
 agenticos keys list
 agenticos list
-agenticos status hk-grant-advisor
-agenticos probe "https://api.example.com/search?q={q}" --slug hk-grant-advisor
-agenticos discard-draft hk-grant-advisor
+agenticos status quote-studio
+agenticos probe "https://api.example.com/search?q={q}" --slug quote-studio
+agenticos discard-draft quote-studio
 agenticos earnings
 agenticos logout
 ```
 
-> **Note:** On `agenticos publish --live [--judge]`, the server runs the full LLM evaluation harness before submitting. Running `agenticos publish --draft` on an already-`listed` specialist keeps staged metadata (`name`, `category`, `summary`, `pricing*`, and `?draft=1` avatar) isolated in the draft until explicit promotion.
+> **Note:** On `agenticos publish --live [--judge]`, the server runs the full LLM evaluation harness before submitting. Running `agenticos publish --draft` on an already-`listed` specialist keeps staged metadata (`name`, `category`, `summary`, `pricing*`, `?draft=1` avatar, and `?draft=1` Mini-App assets) isolated in the draft until explicit promotion.
+
+---
+
+## 3-Tier Tool Architecture & Decision Tree
+
+Choose the **lowest tier** that solves your problem. Most specialists need **zero** external servers or Cloudflare Workers:
+
+```text
+Does AgenticOS already provide this capability built-in?
+  ├─ YES → TIER 1: Platform Built-ins (`capabilities.*` + `capabilities.connectors[]`)
+  │        Zero code, zero hosting, zero maintenance.
+  │        Examples: web search/fetch (`webBrowsing`), image/video gen (`mediaGeneration`),
+  │        mic/audio ASR (`audioCapture`), interactive Canvas, A2UI Action Cards, static site
+  │        publishing, reminders/watches, 3-tier memory, and user OAuth connectors
+  │        (`connectors: ["gmail", "google_drive", "facebook", "instagram", "meta_ads", ...]`).
+  │
+  └─ NO → Can it run in the user's browser or a sandboxed V8 isolate with ≤256 KiB code?
+            ├─ YES → TIER 2: Agent-Bundled Primitives (`miniApp`, `miniApp.assets[]`, `functions[]`)
+            │        Ships inside your specialist bundle with zero external infra to deploy or pay for.
+            │        • Client-side UI / PDF / QR / WASM / studio → `miniApp` + `miniApp.assets[]` (R2)
+            │          with `window.agenticosCanvas.assets`, `.storage` (persistent per-thread KV),
+            │          and `.callFunction()` (zero-LLM calls to your own bundled `functions[]`).
+            │        • Deterministic math, scoring, parsers, statutory tables, or simple HTTPS API
+            │          wrappers (up to 4 `allowedHosts` + Vault secrets + optional per-call `billing`)
+            │          → `functions[]` (up to 256 KiB per function, 512 KiB total, local relative imports).
+            │
+            └─ NO  → TIER 3: External CF Worker / API / MCP (`tools[]`)
+                     Use ONLY when you genuinely need:
+                     • Private proprietary databases or internal company backends
+                     • Inbound webhooks, long-running heavy compute (>1s CPU / >5s wall-clock)
+                     • Multi-step external MCP servers with custom server-side state/OAuth
+```
+
+| Tier       | Primitives                                                   | Hosting Required                 | Latency & Cost                             | Best For                                                                                                             |
+| ---------- | ------------------------------------------------------------ | -------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | `capabilities.*`, `capabilities.connectors[]`                | None (platform-managed)          | Platform-native                            | Web search/fetch, image/video gen, ASR, Canvas, reminders, user Gmail/Drive/Meta/GSC                                 |
+| **Tier 2** | `miniApp` + `miniApp.assets[]`, `functions[]`, `templates[]` | None (bundled in AgenticOS + R2) | Instant / zero-LLM client UI & V8 isolates | Calculators, validators, scorers, PDF/QR/WASM tools, paid metered deterministic functions, thin `ctx.fetch` wrappers |
+| **Tier 3** | `tools[]` (`http_get` read-only `GET`, `mcp`)                | Partner-hosted Worker / API      | Network hop + partner ops                  | Private vertical databases, webhooks, heavy compute, proprietary server backends                                     |
 
 ## Global Options & Exit Codes
 
@@ -140,8 +184,51 @@ hk-grant-advisor/
 - `--dir <path>` — Target directory (defaults to `./<slug>`)
 - `--name <display-name>` — Human-readable specialist name
 - `--category <category>` — Marketplace category (defaults to `operations`)
-- `--template <name>` — Starter template: `basic` (default), `tool-api` (`http_get` tool + deterministic mock eval), `canvas-report` (HTML Canvas template + deliverable eval), `function-tool` (sandboxed V8 isolate `functions/calculate.js` tool, optional `allowedHosts` for `ctx.fetch`), or `mini-app` (self-contained `app/index.html` sidebar Mini-App)
+- `--currency <ISO>` — 3-letter ISO 4217 currency code for `pricing.currency` (defaults to `USD`; e.g. `USD`, `EUR`, `GBP`, `HKD`, `SGD`)
+- `--template <name>` — Starter template: `basic` (default), `tool-api` (Tier 3 read-only `http_get` tool + deterministic mock eval), `canvas-report` (schema-backed `#canvas-schema`/`#canvas-data` zero-CDN interactive Canvas template + deliverable eval), `function-tool` (Tier 2 sandboxed V8 isolate `functions/calculate.js` tool, optional `allowedHosts` for `ctx.fetch`), or `mini-app` (Tier 2 self-contained `app/index.html` sidebar Mini-App)
 - `--force` — Overwrite an existing `agenticos.specialist.json`
+
+### `agenticos fn test <name>`
+
+Execute a bundled Tier 2 function either **locally** in an isolated Node VM (matching production `partner-functions.ts` harness semantics: no global `fetch`/`process`, scoped `console` logs, `allowedHosts`-enforced `ctx.fetch`, 5s timeout, 32 KiB JSON output cap) or **remotely** (`--live`) inside the production Cloudflare Dynamic Worker V8 sandbox via `POST /v2/partners/studio/specialists/:id/functions/test`:
+
+```bash
+# Run locally (zero network, instant feedback, auto-bundles local relative imports & .ts/.mts)
+agenticos fn test calculate_quote --args '{"unitPrice":100,"quantity":4,"discountPct":10}'
+
+# Run remotely against production V8 isolate (with registered host-pinned Partner Secrets)
+agenticos fn test get_fx_rate --args '{"base":"USD","to":"EUR"}' --live
+```
+
+### `agenticos avatar [set|delete]`
+
+Upload or delete a specialist's raster avatar (`PNG`, `JPEG`, or `WebP`, max 2 MiB; raw SVGs are rejected):
+
+```bash
+agenticos avatar set ./assets/avatar.png
+agenticos avatar set ./assets/avatar.webp --slug quote-studio --draft
+agenticos avatar delete --slug quote-studio
+```
+
+### `agenticos widget [get|set|rotate-key]`
+
+Inspect, configure, or rotate public/HMAC credentials on a specialist's embeddable website widget:
+
+```bash
+agenticos widget get --slug quote-studio
+agenticos widget set --enabled true --origin https://app.example.com --origin https://www.example.com --auth-mode turnstile --daily-token-cap 100000 --position bottom-right --accent-color "#16181d"
+agenticos widget rotate-key --public-key
+agenticos widget rotate-key --hmac-secret
+```
+
+### `agenticos ratings [slug]`
+
+Inspect owner ratings, star distribution, thumbs helpfulness rate, and anonymized buyer feedback:
+
+```bash
+agenticos ratings
+agenticos ratings quote-studio --json
+```
 
 ### `agenticos secrets [list|set|delete]`
 
@@ -190,7 +277,7 @@ Declare up to 4 bare public HTTPS hostnames in `allowedHosts` on a function entr
 
 Any secret saved via `agenticos secrets set` for a matching `--host` is injected automatically by the host bridge and scrubbed (`[REDACTED]`) from responses. Max 4 subrequests per invocation, `redirect: "manual"`, 32 KiB request body cap, 64 KiB response cap, 5s timeout.
 
-**Zero-config TypeScript functions:** Function entries may use `.ts` or `.mts` (for example `functions/fx.ts`). `agenticos validate`, `agenticos dev`, and `agenticos publish` automatically transpile them to ESM `.js` / `.mjs` before secret scanning, enforcing the 32 KiB compiled cap, and uploading the bundle — no separate build script required.
+**Zero-config TypeScript & local relative-import bundling:** Function entries may use `.ts`, `.mts`, `.js`, or `.mjs` and import local helper modules using relative paths (for example `import { computeTax } from "./helpers/tax.ts"` or `import rates from "./rates.json"`). `agenticos validate`, `agenticos fn test`, `agenticos dev`, and `agenticos publish` automatically transpile TypeScript and inline local relative imports into a single self-contained ESM bundle (up to **256 KiB per function**, **512 KiB total** across up to 8 functions) before secret scanning and upload — no separate build script required.
 
 ### Local Tool Tunnel (`agenticos dev --tunnel`)
 
@@ -437,14 +524,119 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
 }
 ```
 
-### Roles & Identity
+### Roles, Identity & Marketplace Listing (`listing`)
 
 - `slug` — Unique lowercase kebab-case identifier (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, 2–64 chars)
 - `roleId` — Runtime specialist role identifier in lowercase kebab-case (2–64 chars)
 - `name` — Display name (1–120 chars)
 - `version` — Optional semantic version (`MAJOR.MINOR.PATCH`)
 - `category` — Marketplace category (1–64 chars)
-- `summary` — Concise marketplace summary (1–500 chars)
+- `summary` — Concise marketplace summary (`<= 200` chars recommended to avoid catalog truncation; max 500 chars)
+- `look` — Optional built-in avatar look preset (`operations`, `support`, `content`, `custom`, `reception`, `bookkeeper`, `builder`, `designer`, `tester`, `guard`, `robot`, `whatsapp-cs`)
+- `avatar` — Optional relative path to a local PNG/JPEG/WebP avatar (max 2 MiB; uploaded automatically on `publish` and downloaded on `pull`)
+- `publisherName` / `publisherUrl` / `sampleShareId` — Optional verified creator attribution (1–80 chars, no emails; public `https://` URL; `sh_...` public snapshot ID)
+- `listing` — Optional marketplace SEO, discovery, and worked-example metadata (preserved losslessly across `publish` and `pull`):
+
+```json
+{
+  "listing": {
+    "searchAliases": ["quote calculator", "b2b pricing"],
+    "pairedSlugs": ["invoice-maker"],
+    "en": {
+      "metaTitle": "Quote Studio — Instant Pricing & Margin Checks",
+      "metaDescription": "Compute accurate quotes and PDF summaries in seconds.",
+      "outputLabel": "Interactive Quote Canvas",
+      "cardLabel": "Quotes",
+      "workedExample": {
+        "job": "Price a 25-seat annual SaaS renewal with tiered volume discount",
+        "prompt": "Build a quote for 25 seats at $49/mo with 15% annual discount.",
+        "summary": "Calculated itemized subtotal, volume discount, and net total.",
+        "source": "User seat count + bundled pricing calculator function",
+        "result": "Itemized A4 quote ready to print or share",
+        "exception": "Flags discounts above 30% for manager sign-off",
+        "check": "All arithmetic verified by sandboxed function (0 LLM math)"
+      },
+      "faqs": [
+        {
+          "q": "Does this require external API keys?",
+          "a": "No — all calculations run in bundled Tier 2 functions."
+        }
+      ]
+    },
+    "zhHk": {
+      "metaTitle": "報價工作室",
+      "outputLabel": "互動報價單"
+    }
+  }
+}
+```
+
+### Tier 2 Bundled Functions (`functions[]`)
+
+Run deterministic JS/TS logic or host-pinned HTTPS API wrappers directly inside isolated Cloudflare Dynamic Workers (`globalOutbound: null`, zero bindings, 1s CPU / 5s wall-clock cap, max **256 KiB** per compiled function, **512 KiB** total across up to 8 functions):
+
+```json
+{
+  "functions": [
+    {
+      "name": "calculate_quote",
+      "description": "Compute itemized subtotal, discount, tax, and grand total deterministically.",
+      "entry": "functions/calculate.ts",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "unitPrice": { "type": "number" },
+          "quantity": { "type": "number" }
+        },
+        "required": ["unitPrice", "quantity"],
+        "additionalProperties": false
+      },
+      "allowedHosts": ["api.frankfurter.dev"],
+      "billing": {
+        "mode": "per_call",
+        "maxFeeTokens": 2500,
+        "defaultFeeTokens": 1000
+      }
+    }
+  ]
+}
+```
+
+- **Local relative imports:** Split large calculators or datasets across local files (`./helpers/tax.ts`, `./tables.json`); the CLI automatically transpiles and inlines them during `validate`, `fn test`, `dev`, and `publish`.
+- **Optional per-call `billing`:** Monetize bundled functions directly from the user's Token Wallet (80% partner share / 20% platform) without spinning up an external CF Worker. Supports `{ mode: "per_call", maxFeeTokens, defaultFeeTokens? }` or shorthand `{ feeTokens: 1000 }`. Failed calls always charge `0`; functions may optionally return `_agenticosFeeTokens` (`0..maxFeeTokens`) to waive/discount on cache hits.
+
+### Tier 2 Bundled Mini-App & Static/WASM Assets (`miniApp` & `miniApp.assets[]`)
+
+Ship a rich client-side studio sidebar (`app/index.html`, max 200 KiB HTML) plus optional companion static/WASM assets hosted in R2 (up to **16 files**, **2 MiB per file**, **8 MiB total**; allowlisted extensions: `.js`, `.mjs`, `.wasm`, `.webp`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.json`, `.css`, `.woff2`):
+
+```json
+{
+  "miniApp": {
+    "title": "PDF Studio",
+    "titleZh": "PDF 工作室",
+    "entry": "app/index.html",
+    "autoOpen": true,
+    "assets": ["app/assets/engine.wasm", "app/assets/worker.js", "app/assets/logo.webp"]
+  }
+}
+```
+
+Companion assets are uploaded to R2 on `agenticos publish`, downloaded on `agenticos pull`, served publicly (read-only, immutable cache, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: cross-origin`) at `/v2/marketplace/specialists/:slug/assets/:name`, and injected automatically into the sandbox via `window.agenticosCanvas.assets`.
+
+#### `window.agenticosCanvas` Sandbox Bridge API
+
+Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive Canvas pages receive `window.agenticosCanvas`:
+
+- `window.agenticosCanvas.locale` — Active UI locale (`"en"` or `"zh-HK"`).
+- `window.agenticosCanvas.assets` — Read-only `{ [filename]: publicUrl }` map of bundled `miniApp.assets[]` (zero external CDN or separate `assets-worker` needed!). Use directly in `<img src>`, `<script src>`, `<link rel="stylesheet">`, or `@font-face`.
+- `await window.agenticosCanvas.fetchAsset(name)` — Host-mediated binary loader returning `Promise<ArrayBuffer>` for any declared `miniApp.assets[]` file (ideal for `WebAssembly.instantiate(...)`, Blob Web Workers, and JSON datasets while preserving strict `connect-src 'none'` anti-exfiltration CSP).
+- `window.agenticosCanvas.storage` — Host-persisted async key-value store scoped strictly to `(userId, roleId, threadId)` (max 64 KiB total / 64 keys per thread):
+  - `await window.agenticosCanvas.storage.get(key)` → stored JSON value or `null`
+  - `await window.agenticosCanvas.storage.set(key, value)` → persists across reloads
+  - `await window.agenticosCanvas.storage.delete(key)` → removes key
+- `await window.agenticosCanvas.callFunction(name, args)` — Directly invokes one of this specialist's own bundled `functions[]` with **zero LLM round-trip** via authenticated `POST /v2/chat/agents/:roleId/functions/:name` (rate-limited, strictly limited to functions declared on that exact specialist).
+- `window.agenticosCanvas.sendAction(action, payload?, label?)` — Triggers a chat turn (or prefills the composer when `payload.mode === "prefill"`).
+- `window.agenticosCanvas.onHostMessage(handler)` — Receives assistant replies pushed into the Mini-App (buffered if sent before registration).
 
 ### Pricing Modes & 80/20 Payout Split
 
@@ -457,36 +649,38 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
 | `per_day`     | Must be `> 0`     | Daily specialist hire pass                                  |
 | `per_month`   | Must be `> 0`     | Monthly specialist hire subscription                        |
 
-- `currency` — 3-letter ISO 4217 currency code (e.g., `HKD`, `USD`).
+- `currency` — 3-letter ISO 4217 currency code (e.g., `USD`, `EUR`, `GBP`, `HKD`, `SGD`).
 - **80/20 Revenue Split:** Partners receive **80%** of gross hire-fee revenue as net payout, while AgenticOS retains a **20%** platform fee. End-user token metering is handled by the platform and kept strictly opaque in specialist bundles and partner reporting.
 
-### Memory, Skills & Tools
+### Memory, Capabilities, Connectors (`capabilities.connectors[]`) & Tier 3 External Tools (`tools[]`)
 
 - `promptFile` — Primary system prompt Markdown file (relative POSIX path)
 - `skills` — Array of progressive skill Markdown playbooks loaded by the specialist runtime
-- `tools` — Array of specialist-owned tool names (strings) or structured objects:
-  - `name` (required), `description` (required)
-  - `endpoint` (optional URL), `method` (optional `"GET" | "POST" | "PUT" | "DELETE"`), `requiresConfirmation` (optional boolean)
-  - `billing` (optional per-call token metering for partner-funded tools): `{ mode: "per_call", maxFeeTokens: 1..5000000, defaultFeeTokens?: 0..maxFeeTokens }`. Successful responses may return an optional `X-AgenticOS-Tool-Fee-Tokens: <int>` header clamped strictly to `0..maxFeeTokens` (for example `0` on cache hits; falls back to `defaultFeeTokens` when omitted and charges `0` on errors/timeouts). Tool fees settle from the user's single Token Wallet and earn partners **80%** (separate from the **20%** LLM compute share).
-  - Note: For end-user accounts (Gmail, IMAP/SMTP, Google Drive, Facebook Pages, Instagram Business, Meta Ads), do **not** declare credentials or custom HTTP endpoints in `tools`. Opt into **user-owned Platform Tools** via `capabilities.email` / `capabilities.googleDrive` / `capabilities.socialMedia` / `capabilities.metaAds` below. Users connect accounts once in AgenticOS Chat `/tools` and can toggle any connected Platform Tool on or off per specialist.
+- `knowledge` — Optional array of reference Markdown knowledge files
+- `templates` — Optional array of HTML/CSS/MD deliverable Canvas templates
+- `tools` — **Tier 3 only**: external partner-owned HTTPS APIs (`transport: "http_get"`, **read-only `"GET"` only**) or MCP endpoints (`transport: "mcp"`):
+  - `name` (required), `description` (required, `<= 300` chars)
+  - `endpoint` (HTTPS URL), `transport` (`"http_get"` or `"mcp"`), `method` (`"GET"` only for `http_get`), `requiresConfirmation` (optional boolean — stages an inline Approval Card before executing)
+  - `billing` (optional per-call token metering): `{ mode: "per_call", maxFeeTokens: 1..5000000, defaultFeeTokens?: 0..maxFeeTokens }`. Successful responses may return `X-AgenticOS-Tool-Fee-Tokens: <int>` clamped to `0..maxFeeTokens` (charges `0` on errors/timeouts).
+  - Note: For user-owned accounts (Gmail, IMAP/SMTP, Google Drive, Facebook Pages, Instagram Business, Meta Ads, Google Search Console), do **not** declare custom endpoints in `tools[]`. Opt in via `capabilities.connectors[]` below.
 - `memory` — 3-tier memory toggles matching `ConsumerAgentDO`:
   - `thread`: Per-conversation working memory
   - `longTerm`: Cross-session persistent user/workspace memory
   - `bundle`: Shared specialist bundle knowledge context
-- `capabilities` — Optional built-in runtime capability toggles (default `interactiveCanvas: true`, `actionCards: true` in `agenticos init`):
+- `capabilities` — **Tier 1** built-in platform capabilities & user-owned connectors:
+  - `connectors`: Generic string array of platform Composio/MCP connector keys (e.g. `["gmail", "google_drive", "facebook", "instagram", "meta_ads", "google_search_console", "imap_smtp"]`). Users connect accounts once in AgenticOS Chat `/tools` and toggle per specialist; specialists never see raw credentials or OAuth tokens, and destructive write actions require locked per-action approval.
   - `memory`: Enable persistent specialist memory (`boolean`)
-  - `webBrowsing`: Enable web search/browsing (`boolean`)
-  - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true` server-side)
-  - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true` server-side)
-  - `audioCapture`: Enable inline live mic capture & audio file ASR card plus composer mic shortcut (`boolean`, defaults to `false`)
+  - `webBrowsing`: Enable generic Tier 1 `web_search` and SSRF-guarded `fetch_url` tools (`boolean`, opt-in default `false`)
+  - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true`)
+  - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true`)
+  - `audioCapture`: Enable inline live mic capture & audio file ASR card (`boolean`, defaults to `false`)
   - `mediaGeneration`: Enable image/video generation tools (`boolean`, defaults to `false`)
   - `websitePublishing`: Allow publishing generated static HTML sites (`boolean`, defaults to `false`)
-  - `fileReading`: Enable attached file reading (`boolean`)
+  - `fileReading`: Controls non-image document/text attachment extraction (`boolean`, defaults to `true` at runtime)
   - `reminders`: Enable scheduled reminders & recurring checks (`boolean`, defaults to `false`)
-  - `email`: Opt into user-owned Platform Email tools (Gmail via Composio OAuth and/or user-configured IMAP/SMTP). Users manage connections once in `/tools` and toggle per specialist in chat. Specialists never receive credentials or tokens; external sends require locked per-message user approval and delete/trash/expunge remain disabled (`boolean`, defaults to `false`)
-  - `googleDrive`: Opt into user-owned Platform Google Drive tools (file search, bounded 16 KB text preview, save documents under `/AgenticOS`). Delete and share actions remain disabled (`boolean`, defaults to `false`)
-  - `socialMedia`: Opt into user-owned Platform Facebook Pages & Instagram Business tools via Composio OAuth (read pages/posts/profiles/insights, stage drafts/containers, and publish with locked per-post user approval). Delete actions remain disabled (`boolean`, defaults to `false`)
-  - `metaAds`: Opt into user-owned Platform Meta Ads tools via Composio OAuth (read ad accounts/campaigns/insights, create `PAUSED` campaign drafts, and update/activate with locked per-action user approval). Delete and billing actions remain disabled (`boolean`, defaults to `false`)
+  - `pageSpeed`: Enable bounded, read-only Google PageSpeed Insights / Core Web Vitals checks (`boolean`, defaults to `false`)
+  - `productCards` / `structuredRecords` / `customSkills`: Optional capability toggles for verified product cards, persistent sidebar records, and user custom skills
+  - _Legacy connector booleans (100% backward-compatible with `capabilities.connectors[]`):_ `email`, `googleDrive`, `socialMedia`, `metaAds`, `searchConsole`
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
 
 ### Website actions in embedded chat
@@ -694,8 +888,8 @@ Before packaging or publishing, `@agenticos-stack/cli` enforces:
 
 ### Partner Tool Security & Engineering Best Practices
 
-- **Partner-owned vertical gateways vs Platform Tools:** Host vertical data or compute APIs on your own Worker/service funded by your own upstream API keys (`tools[]` with `transport: "http_get"` or `"mcp"`). Use `capabilities.*` (such as `email`, `googleDrive`, `interactiveCanvas`, and `mediaGeneration`) for platform-managed horizontal capabilities.
-- **Authenticate every paid or private tool endpoint:** Enforce fail-closed constant-time Bearer (or header) auth on every Worker or API that calls paid/metered upstreams or touches private data. Pair it with `agenticos secrets set <NAME> --host <exact-host> --value-env <ENV>`, avoid wildcard `Access-Control-Allow-Origin: *`, check auth **before** edge-cache lookups, and keep `/health` public without leaking secrets. For zero-downtime rollouts, register the Partner Secret **before** deploying auth enforcement to a live endpoint.
+- **Default to Tier 1 and Tier 2 before deploying any external server:** Use `capabilities.*` + `capabilities.connectors[]` for horizontal platform tools, `miniApp` + `miniApp.assets[]` for client-side studios/WASM tools, and `functions[]` (up to 256 KiB each with local relative imports, optional `allowedHosts` `ctx.fetch`, and optional `billing`) for deterministic calculations, parsers, scoring, or thin API wrappers. Reserve **Tier 3** external Workers/APIs (`tools[]`) strictly for live private backends, inbound webhooks, or heavy server compute.
+- **Authenticate every paid or private Tier 3 endpoint:** Enforce fail-closed constant-time Bearer (or header) auth on every Worker or API that calls paid/metered upstreams or touches private data. Pair it with `agenticos secrets set <NAME> --host <exact-host> --value-env <ENV>`, avoid wildcard `Access-Control-Allow-Origin: *`, check auth **before** edge-cache lookups, and keep `/health` public without leaking secrets. For zero-downtime rollouts, register the Partner Secret **before** deploying auth enforcement to a live endpoint.
 - **Response size, caching & SSRF:** Keep JSON responses compact and bounded (`<= 14.5 KB`), apply upstream fetch timeouts, validate public HTTP/HTTPS URLs (reject private, loopback, link-local, metadata, and numeric IP literals) when accepting user-supplied URLs, and edge-cache deterministic reads where safe.
 - **Manifest & Canvas compatibility:** Keep `tools[].description <= 300` characters and `summary <= 200` characters (to avoid catalog truncation). Use JSON Schema `anyOf` (for example `anyOf: [{ "type": "number" }, { "type": "null" }]`) rather than union type arrays like `["number", "null"]` in Canvas template schemas, and never leak internal pricing or token-rate terms.
 

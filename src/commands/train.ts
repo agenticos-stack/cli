@@ -12,6 +12,7 @@ import {
 } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
 import { loadSpecialistBundle } from "../specialist-runtime.js";
+import { readApiErrorMessage } from "./partner-api.js";
 
 const trainResponseSchema = z.object({
   reply: z.string().min(1),
@@ -168,15 +169,19 @@ export async function trainCommand(options: TrainCommandOptions): Promise<TrainC
     },
   );
   if (response.status === 401 || response.status === 403) {
+    const fallback = `Authentication failed (HTTP ${response.status}). Run "agenticos login" to re-authenticate.`;
+    const detail = await readApiErrorMessage(response, fallback);
     throw new CliError(
       EXIT_CODES.AUTH_ERROR,
-      `Authentication failed (HTTP ${response.status}). Run "agenticos login" to re-authenticate.`,
+      detail === fallback ? fallback : `${fallback} (${detail})`,
     );
   }
   if (!response.ok) {
+    const fallback = `Specialist training failed (HTTP ${response.status})`;
+    const detail = await readApiErrorMessage(response, fallback);
     throw new CliError(
       EXIT_CODES.RUNTIME_ERROR,
-      `Specialist training failed (HTTP ${response.status})`,
+      detail === fallback ? fallback : `${fallback}: ${detail}`,
     );
   }
 

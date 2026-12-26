@@ -80,6 +80,9 @@ export type EvalCaseResult = {
   skippedLiveAssertions?: string[] | undefined;
 };
 
+/** Maximum number of eval cases executed by the hosted `--live` eval endpoint. */
+export const MAX_LIVE_EVAL_CASES = 10;
+
 /** Aggregated result returned by `evalCommand`. */
 export type EvalCommandResult = {
   passed: boolean;
@@ -93,6 +96,8 @@ export type EvalCommandResult = {
   totalTokensUsed?: number | undefined;
   judgeEnabled?: boolean | undefined;
   skippedLiveAssertions?: string[] | undefined;
+  skippedLiveCases?: number | undefined;
+  suiteTotalCases?: number | undefined;
   results: EvalCaseResult[];
 };
 
@@ -356,6 +361,8 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
     const passedCount = mappedResults.filter((entry) => entry.passed).length;
     const failedCount = total - passedCount;
     const passRate = total === 0 ? 0 : passedCount / total;
+    const skippedLiveCases =
+      suite.cases.length > MAX_LIVE_EVAL_CASES ? suite.cases.length - MAX_LIVE_EVAL_CASES : 0;
     return {
       passed: passRate >= threshold && total > 0,
       passRate,
@@ -371,6 +378,7 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
         ? { totalTokensUsed: evalRun.totalTokensUsed }
         : {}),
       ...(evalRun?.judgeEnabled !== undefined ? { judgeEnabled: evalRun.judgeEnabled } : {}),
+      ...(skippedLiveCases > 0 ? { skippedLiveCases, suiteTotalCases: suite.cases.length } : {}),
       results: mappedResults,
     };
   }
