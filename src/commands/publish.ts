@@ -6,11 +6,18 @@ import {
   detectRasterAvatar,
   locateManifest,
   readContainedBinaryFile,
+  verifyMiniAppAssetFile,
   type SpecialistManifest,
 } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
 import { loadSpecialistBundle, withCompiledFunctionEntries } from "../specialist-runtime.js";
-import { evalCommand, type EvalCommandResult, type EvalEvaluator } from "./eval.js";
+import {
+  evalCommand,
+  evalSuiteSchema,
+  type EvalCommandResult,
+  type EvalEvaluator,
+} from "./eval.js";
+import { readApiErrorMessage } from "./partner-api.js";
 import { validateCommand } from "./validate.js";
 
 /** Bundled file entry included in the deterministic publish payload. */
@@ -32,6 +39,7 @@ export type SpecialistBundlePayload = {
     threshold: number;
     total: number;
     passedCount: number;
+    skippedLocal?: boolean | undefined;
   };
 };
 
@@ -122,10 +130,15 @@ function sha256Hex(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+async function formatApiHttpError(response: Response, fallback: string): Promise<string> {
+  const detail = await readApiErrorMessage(response, fallback);
+  return detail === fallback ? fallback : `${fallback}: ${detail}`;
+}
+
 /** Build deterministic sorted bundle JSON and its SHA-256 digest from validated specialist files. */
 export function buildSpecialistBundle(
   dir: string | undefined,
-  evalResult: EvalCommandResult,
+  evalResult: EvalCommandResult & { skippedLocal?: boolean | undefined },
 ): {
   bundle: SpecialistBundlePayload;
   canonicalJson: string;
@@ -191,6 +204,7 @@ export function buildSpecialistBundle(
       threshold: evalResult.threshold,
       total: evalResult.total,
       passedCount: evalResult.passedCount,
+      ...(evalResult.skippedLocal ? { skippedLocal: true } : {}),
     },
   };
 
@@ -229,20 +243,44 @@ export async function publishCommand(
     );
   }
 
-  const evalResult = await evalCommand({
-    dir: options.dir,
-    threshold: options.threshold,
-    evaluator: options.evaluator,
-  });
-  if (!evalResult.passed) {
-    const failedCases = evalResult.results
-      .filter((entry) => !entry.passed)
-      .map((entry) => `${entry.id}: ${entry.failures.join("; ")}`);
-    throw new CliError(
-      EXIT_CODES.EVAL_FAILED,
-      `Publish blocked by eval gate (${evalResult.passedCount}/${evalResult.total} passed, threshold ${(evalResult.threshold * 100).toFixed(0)}%):\n  - ${failedCases.join("\n  - ")}`,
-      evalResult,
-    );
+  const skipLocalDummyEval = Boolean(options.live || options.draft) && !options.evaluator;
+  let evalResult: EvalCommandResult & { skippedLocal?: boolean | undefined };
+  if (skipLocalDummyEval) {
+    const loadedForSuite = loadSpecialistBundle(options.dir);
+    const suite = evalSuiteSchema.parse(JSON.parse(loadedForSuite.evalsContent));
+    const threshold = options.threshold ?? suite.passThreshold;
+    if (threshold < 0 || threshold > 1) {
+      throw new CliError(
+        EXIT_CODES.USAGE_ERROR,
+        `Eval threshold must be between 0 and 1 (got ${threshold})`,
+      );
+    }
+    evalResult = {
+      passed: true,
+      passRate: 0,
+      threshold,
+      total: suite.cases.length,
+      passedCount: 0,
+      failedCount: 0,
+      skippedLocal: true,
+      results: [],
+    };
+  } else {
+    evalResult = await evalCommand({
+      dir: options.dir,
+      threshold: options.threshold,
+      evaluator: options.evaluator,
+    });
+    if (!evalResult.passed) {
+      const failedCases = evalResult.results
+        .filter((entry) => !entry.passed)
+        .map((entry) => `${entry.id}: ${entry.failures.join("; ")}`);
+      throw new CliError(
+        EXIT_CODES.EVAL_FAILED,
+        `Publish blocked by eval gate (${evalResult.passedCount}/${evalResult.total} passed, threshold ${(evalResult.threshold * 100).toFixed(0)}%):\n  - ${failedCases.join("\n  - ")}`,
+        evalResult,
+      );
+    }
   }
 
   const { bundle, bundleSha256, totalBytes } = buildSpecialistBundle(options.dir, evalResult);
@@ -287,7 +325,10 @@ export async function publishCommand(
     body: JSON.stringify({
       manifest: bundle.manifest,
       bundleSha256,
-      bundle,
+      bundle: {
+        schemaVersion: bundle.schemaVersion,
+        files: bundle.files,
+      },
       evalSummary: bundle.evalSummary,
       ...(options.draft ? { draft: true } : {}),
     }),
@@ -297,7 +338,13 @@ export async function publishCommand(
       createResponse.status === 401 || createResponse.status === 403
         ? EXIT_CODES.AUTH_ERROR
         : EXIT_CODES.RUNTIME_ERROR;
-    throw new CliError(exitCode, `Specialist upload failed (HTTP ${createResponse.status})`);
+    throw new CliError(
+      exitCode,
+      await formatApiHttpError(
+        createResponse,
+        `Specialist upload failed (HTTP ${createResponse.status})`,
+      ),
+    );
   }
 
   const created = createSpecialistResponseSchema.parse(await createResponse.json());
@@ -341,7 +388,57 @@ export async function publishCommand(
         avatarRes.status === 401 || avatarRes.status === 403
           ? EXIT_CODES.AUTH_ERROR
           : EXIT_CODES.RUNTIME_ERROR;
-      throw new CliError(exitCode, `Specialist avatar upload failed (HTTP ${avatarRes.status})`);
+      throw new CliError(
+        exitCode,
+        await formatApiHttpError(
+          avatarRes,
+          `Specialist avatar upload failed (HTTP ${avatarRes.status})`,
+        ),
+      );
+    }
+  }
+
+  const miniAppAssets = bundle.manifest.miniApp?.assets ?? [];
+  if (miniAppAssets.length > 0) {
+    const { rootDir } = locateManifest(options.dir);
+    for (const assetPath of miniAppAssets) {
+      const assetName = assetPath.split("/").pop() ?? assetPath;
+      const assetBytes = readContainedBinaryFile(rootDir, assetPath, "miniApp asset");
+      const verified = verifyMiniAppAssetFile(assetName, assetBytes);
+      if (!verified.ok) {
+        throw new CliError(EXIT_CODES.VALIDATION_ERROR, verified.error);
+      }
+      const assetForm = new FormData();
+      assetForm.set(
+        "file",
+        new Blob([Uint8Array.from(assetBytes)], { type: verified.contentType }),
+        assetName,
+      );
+      assetForm.set("name", assetName);
+      assetForm.set("path", assetPath);
+      const assetEndpoint = options.draft
+        ? `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/mini-app/assets?draft=1`
+        : `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}/mini-app/assets`;
+      const assetRes = await fetchFn(assetEndpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: assetForm,
+      });
+      if (!assetRes.ok) {
+        const exitCode =
+          assetRes.status === 401 || assetRes.status === 403
+            ? EXIT_CODES.AUTH_ERROR
+            : EXIT_CODES.RUNTIME_ERROR;
+        throw new CliError(
+          exitCode,
+          await formatApiHttpError(
+            assetRes,
+            `Mini-App asset "${assetName}" upload failed (HTTP ${assetRes.status})`,
+          ),
+        );
+      }
     }
   }
 
@@ -364,6 +461,7 @@ export async function publishCommand(
     };
   }
 
+  let finalEvalSummary = bundle.evalSummary;
   const evalRequired = Boolean(options.live) || created.data?.specialist?.evalPassed === false;
   if (evalRequired) {
     const evalBodyPayload = options.live
@@ -388,18 +486,52 @@ export async function publishCommand(
           : EXIT_CODES.EVAL_FAILED;
       throw new CliError(
         exitCode,
-        `Server-side specialist evaluation failed (HTTP ${remoteEvalResponse.status})`,
+        await formatApiHttpError(
+          remoteEvalResponse,
+          `Server-side specialist evaluation failed (HTTP ${remoteEvalResponse.status})`,
+        ),
       );
     }
     if (remoteEvalResponse.ok) {
       const evalBody = (await remoteEvalResponse.json().catch(() => null)) as {
-        data?: { eval?: { passed?: boolean } };
+        data?: {
+          eval?: {
+            passed?: boolean;
+            passRate?: number;
+            totalCases?: number;
+            passedCases?: number;
+            caseResults?: Array<{ id?: string; passed?: boolean; reason?: string }>;
+          };
+        };
       } | null;
-      if (evalBody?.data?.eval?.passed === false) {
+      const remoteEval = evalBody?.data?.eval;
+      if (remoteEval?.passed === false) {
+        const failedDetails = (remoteEval.caseResults ?? [])
+          .filter((entry) => entry.passed === false)
+          .map((entry) => `${entry.id ?? "case"}: ${entry.reason ?? "failed"}`);
+        const suffix = failedDetails.length > 0 ? `\n  - ${failedDetails.join("\n  - ")}` : "";
         throw new CliError(
           EXIT_CODES.EVAL_FAILED,
-          "Server-side specialist evaluation did not pass.",
+          `Server-side specialist evaluation did not pass.${suffix}`,
         );
+      }
+      if (
+        remoteEval?.passed === true &&
+        typeof remoteEval.totalCases === "number" &&
+        typeof remoteEval.passedCases === "number"
+      ) {
+        finalEvalSummary = {
+          passed: true,
+          passRate:
+            typeof remoteEval.passRate === "number"
+              ? remoteEval.passRate
+              : remoteEval.totalCases > 0
+                ? remoteEval.passedCases / remoteEval.totalCases
+                : 1,
+          threshold: bundle.evalSummary.threshold,
+          total: remoteEval.totalCases,
+          passedCount: remoteEval.passedCases,
+        };
       }
     }
   }
@@ -421,7 +553,13 @@ export async function publishCommand(
       submitResponse.status === 401 || submitResponse.status === 403
         ? EXIT_CODES.AUTH_ERROR
         : EXIT_CODES.RUNTIME_ERROR;
-    throw new CliError(exitCode, `Specialist submission failed (HTTP ${submitResponse.status})`);
+    throw new CliError(
+      exitCode,
+      await formatApiHttpError(
+        submitResponse,
+        `Specialist submission failed (HTTP ${submitResponse.status})`,
+      ),
+    );
   }
 
   const submitted = submitSpecialistResponseSchema.parse(await submitResponse.json());
@@ -439,6 +577,6 @@ export async function publishCommand(
     status: finalStatus,
     previewUrl,
     ...warningsField,
-    evalSummary: bundle.evalSummary,
+    evalSummary: finalEvalSummary,
   };
 }

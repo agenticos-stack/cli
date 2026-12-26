@@ -4,6 +4,8 @@ import { existsSync, watch, type FSWatcher } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { DEFAULT_API_URL, readCredentials, type ConfigLocationOptions } from "../config.js";
+import { runPartnerFunctionLocally } from "../function-bundler.js";
+import { MINI_APP_ASSET_NAME_RE } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
 import {
   generateLocalSpecialistReply,
@@ -146,6 +148,7 @@ export type DevServerHandle = {
   healthUrl: string;
   traceUrl: string;
   eventsUrl: string;
+  miniAppUrl: string;
   slug: string;
   roleId: string;
   reload: () => { ok: boolean; error?: string | undefined; reloadCount: number };
@@ -270,6 +273,7 @@ function serializeBundleForCloud(bundle: LoadedSpecialistBundle): {
     ...bundle.knowledge.map((k) => ({ path: k.path, content: k.content })),
     ...bundle.templates.map((t) => ({ path: t.path, content: t.content })),
     ...bundle.functions.map((f) => ({ path: f.entry, content: f.content })),
+    ...(bundle.miniApp ? [{ path: bundle.miniApp.entry, content: bundle.miniApp.content }] : []),
     { path: bundle.manifest.evalsFile, content: bundle.evalsContent },
   ];
   return { manifest: withCompiledFunctionEntries(bundle.manifest), files };
@@ -811,12 +815,113 @@ async function handleRequest(
       name: state.bundle.manifest.name,
       mode: state.mode,
       tunnelCount,
+      ...(state.bundle.miniApp
+        ? {
+            miniApp: {
+              title: state.bundle.miniApp.title,
+              ...(state.bundle.miniApp.titleZh ? { titleZh: state.bundle.miniApp.titleZh } : {}),
+              entry: state.bundle.miniApp.entry,
+              ...(state.bundle.miniApp.autoOpen !== undefined
+                ? { autoOpen: state.bundle.miniApp.autoOpen }
+                : {}),
+            },
+          }
+        : {}),
     });
     res.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
     });
     res.end(html);
+    return;
+  }
+
+  if (method === "GET" && pathname === "/mini-app") {
+    if (!state.bundle.miniApp) {
+      sendJson(res, 200, { available: false, miniApp: null });
+      return;
+    }
+    const assetsMap: Record<string, string> = {};
+    for (const asset of state.bundle.miniApp.assets ?? []) {
+      assetsMap[asset.name] = `/mini-app/assets/${encodeURIComponent(asset.name)}`;
+    }
+    sendJson(res, 200, {
+      available: true,
+      miniApp: {
+        title: state.bundle.miniApp.title,
+        ...(state.bundle.miniApp.titleZh ? { titleZh: state.bundle.miniApp.titleZh } : {}),
+        entry: state.bundle.miniApp.entry,
+        autoOpen: Boolean(state.bundle.miniApp.autoOpen),
+        html: state.bundle.miniApp.content,
+        ...(Object.keys(assetsMap).length > 0 ? { assets: assetsMap } : {}),
+        ...(state.bundle.functions.length > 0
+          ? { functions: state.bundle.functions.map((f) => f.name) }
+          : {}),
+      },
+    });
+    return;
+  }
+
+  if (method === "GET" && pathname.startsWith("/mini-app/assets/")) {
+    const assetName = decodeURIComponent(pathname.slice("/mini-app/assets/".length)).trim();
+    if (!MINI_APP_ASSET_NAME_RE.test(assetName) || assetName.includes("..")) {
+      sendJson(res, 400, { error: "Invalid asset name" });
+      return;
+    }
+    const asset = state.bundle.miniApp?.assets?.find((a) => a.name === assetName);
+    if (!asset) {
+      sendJson(res, 404, { error: "Mini-App asset not found" });
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": asset.contentType,
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+      "Cache-Control": "no-store",
+    });
+    res.end(Buffer.from(asset.bytes));
+    return;
+  }
+
+  if (method === "POST" && pathname.startsWith("/mini-app/functions/")) {
+    const fnName = decodeURIComponent(pathname.slice("/mini-app/functions/".length)).trim();
+    const fn = state.bundle.functions.find((item) => item.name === fnName);
+    if (!fn) {
+      sendJson(res, 404, {
+        ok: false,
+        error: `Function "${fnName}" is not declared on this specialist.`,
+      });
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : "Invalid JSON body",
+      });
+      return;
+    }
+    const rawArgs =
+      body && typeof body === "object" && !Array.isArray(body) && "args" in body
+        ? (body as { args?: unknown }).args
+        : {};
+    if (
+      rawArgs !== undefined &&
+      (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs))
+    ) {
+      sendJson(res, 400, { ok: false, error: "Function args must be a JSON object." });
+      return;
+    }
+    const result = await runPartnerFunctionLocally({
+      name: fn.name,
+      code: fn.content,
+      args: (rawArgs as Record<string, unknown> | undefined) ?? {},
+      allowedHosts: fn.allowedHosts,
+      fetchImpl: state.fetchFn,
+    });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -830,6 +935,7 @@ async function handleRequest(
       transport: "streamable-http",
       mode: state.mode,
       tunneledTools,
+      hasMiniApp: Boolean(state.bundle.miniApp),
       reloadCount: state.reloadCount,
       lastReloadAt: state.lastReloadAt,
       lastReloadError: state.lastReloadError,
@@ -837,6 +943,7 @@ async function handleRequest(
       mcpEndpoint: "/mcp",
       chatEndpoint: "/chat",
       traceEndpoint: "/trace",
+      miniAppEndpoint: "/mini-app",
     });
     return;
   }
@@ -1098,6 +1205,10 @@ export async function startDevServer(options: DevCommandOptions = {}): Promise<D
         ...(initialBundle.manifest.knowledge ?? []),
         ...(initialBundle.manifest.templates ?? []),
         ...(initialBundle.manifest.functions ?? []).map((f) => f.entry),
+        ...initialBundle.functions.flatMap((f) => f.importedFiles ?? []),
+        ...(initialBundle.manifest.miniApp ? [initialBundle.manifest.miniApp.entry] : []),
+        ...(initialBundle.manifest.miniApp?.assets ?? []),
+        ...(initialBundle.manifest.avatar ? [initialBundle.manifest.avatar] : []),
       ]) {
         watchDirs.add(dirname(resolve(rootDir, rel)));
       }
@@ -1196,6 +1307,7 @@ export async function startDevServer(options: DevCommandOptions = {}): Promise<D
     healthUrl: `${baseUrl}/health`,
     traceUrl: `${baseUrl}/trace`,
     eventsUrl: `${baseUrl}/events`,
+    miniAppUrl: `${baseUrl}/mini-app`,
     slug: state.bundle.manifest.slug,
     roleId: state.bundle.manifest.roleId,
     reload,

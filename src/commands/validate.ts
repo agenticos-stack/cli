@@ -1,16 +1,22 @@
 import {
   MANIFEST_FILENAME,
   SPECIALIST_AVATAR_MAX_BYTES,
+  SPECIALIST_FUNCTION_MAX_BYTES,
+  SPECIALIST_FUNCTIONS_TOTAL_MAX_BYTES,
+  SPECIALIST_MINI_APP_ASSETS_TOTAL_MAX_BYTES,
+  SPECIALIST_MINI_APP_MAX_ASSETS,
   SPECIALIST_MINI_APP_MAX_BYTES,
   detectRasterAvatar,
   formatZodError,
   loadManifest,
   readContainedBinaryFile,
   readContainedRegularFile,
+  verifyMiniAppAssetFile,
   type SpecialistManifest,
 } from "../manifest.js";
+import { bundlePartnerFunction } from "../function-bundler.js";
 import { scanFilesForSecurityIssues, type SecurityFinding } from "../security.js";
-import { compilePartnerFunctionSource, resolveCompiledFunctionEntry } from "../ts-function.js";
+import { resolveCompiledFunctionEntry } from "../ts-function.js";
 import { evalSuiteSchema } from "./eval.js";
 
 /** Options for `agenticos validate`. */
@@ -44,7 +50,7 @@ function tryReadContainedFile(
   }
 }
 
-export const MAX_BUNDLE_UPLOAD_BYTES = 500 * 1024;
+export const MAX_BUNDLE_UPLOAD_BYTES = 900 * 1024;
 
 function isPrivateOrInternalHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/\.$/, "");
@@ -314,6 +320,9 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   const filesToScan: Array<{ file: string; content: string }> = [
     { file: MANIFEST_FILENAME, content: loaded.rawText },
   ];
+  const bundleTextFiles: Array<{ file: string; content: string }> = [
+    { file: MANIFEST_FILENAME, content: loaded.rawText },
+  ];
   const filesChecked = [MANIFEST_FILENAME];
 
   validateDeclaredToolEndpoints(loaded.manifest, errors);
@@ -361,6 +370,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   if (promptContent !== null) {
     filesChecked.push(loaded.manifest.promptFile);
     filesToScan.push({ file: loaded.manifest.promptFile, content: promptContent });
+    bundleTextFiles.push({ file: loaded.manifest.promptFile, content: promptContent });
   }
 
   for (const skillPath of loaded.manifest.skills) {
@@ -377,6 +387,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       }
       filesChecked.push(skillPath);
       filesToScan.push({ file: skillPath, content: skillContent });
+      bundleTextFiles.push({ file: skillPath, content: skillContent });
     }
   }
 
@@ -385,6 +396,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     if (kbContent !== null) {
       filesChecked.push(kbPath);
       filesToScan.push({ file: kbPath, content: kbContent });
+      bundleTextFiles.push({ file: kbPath, content: kbContent });
     }
   }
 
@@ -394,6 +406,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       validateCanvasTemplateHtml(tplPath, tplContent, errors);
       filesChecked.push(tplPath);
       filesToScan.push({ file: tplPath, content: tplContent });
+      bundleTextFiles.push({ file: tplPath, content: tplContent });
     }
   }
 
@@ -402,6 +415,8 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   );
   const seenFnNames = new Set<string>();
   const seenCompiledEntries = new Set<string>();
+  const seenHelperPaths = new Set<string>();
+  let totalFunctionCompiledBytes = 0;
   for (const fn of loaded.manifest.functions ?? []) {
     if (seenFnNames.has(fn.name)) {
       errors.push(`Duplicate function name "${fn.name}" in manifest.`);
@@ -471,11 +486,12 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       filesChecked.push(fn.entry);
       filesToScan.push({ file: fn.entry, content: fnContent });
       try {
-        const compiled = compilePartnerFunctionSource(fnContent, fn.entry);
+        const compiled = bundlePartnerFunction(loaded.rootDir, fn.entry);
         const fnBytes = Buffer.byteLength(compiled.code, "utf8");
-        if (fnBytes === 0 || fnBytes > 32_768) {
+        totalFunctionCompiledBytes += fnBytes;
+        if (fnBytes === 0 || fnBytes > SPECIALIST_FUNCTION_MAX_BYTES) {
           errors.push(
-            `Function "${fn.name}" (${compiled.compiledEntry}) must be between 1 and 32768 bytes after compilation (got ${fnBytes}).`,
+            `Function "${fn.name}" (${compiled.compiledEntry}) must be between 1 and ${SPECIALIST_FUNCTION_MAX_BYTES} bytes after compilation (got ${fnBytes}).`,
           );
         }
         if (
@@ -487,7 +503,15 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
             `Function "${fn.name}" (${fn.entry}) must export a default function or named run(input) function.`,
           );
         }
-        if (compiled.transpiled) {
+        for (const helper of compiled.importedFiles) {
+          if (!seenHelperPaths.has(helper.path)) {
+            seenHelperPaths.add(helper.path);
+            filesChecked.push(helper.path);
+            filesToScan.push({ file: helper.path, content: helper.content });
+          }
+        }
+        bundleTextFiles.push({ file: compiled.compiledEntry, content: compiled.code });
+        if (compiled.transpiled || compiled.bundled) {
           filesToScan.push({ file: compiled.compiledEntry, content: compiled.code });
         }
       } catch (err) {
@@ -498,6 +522,11 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
         );
       }
     }
+  }
+  if (totalFunctionCompiledBytes > SPECIALIST_FUNCTIONS_TOTAL_MAX_BYTES) {
+    errors.push(
+      `Total compiled functions size (${totalFunctionCompiledBytes} bytes) exceeds the ${SPECIALIST_FUNCTIONS_TOTAL_MAX_BYTES} byte (512 KiB) bundle cap.`,
+    );
   }
 
   if (loaded.manifest.miniApp) {
@@ -516,6 +545,49 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       }
       filesChecked.push(loaded.manifest.miniApp.entry);
       filesToScan.push({ file: loaded.manifest.miniApp.entry, content: miniAppContent });
+      bundleTextFiles.push({ file: loaded.manifest.miniApp.entry, content: miniAppContent });
+    }
+
+    const declaredAssets = loaded.manifest.miniApp.assets ?? [];
+    if (declaredAssets.length > SPECIALIST_MINI_APP_MAX_ASSETS) {
+      errors.push(
+        `Mini-App declares ${declaredAssets.length} companion assets (max ${SPECIALIST_MINI_APP_MAX_ASSETS}).`,
+      );
+    }
+    const seenAssetNames = new Set<string>();
+    let totalAssetBytes = 0;
+    for (const assetPath of declaredAssets) {
+      const assetName = assetPath.split("/").pop() ?? assetPath;
+      if (seenAssetNames.has(assetName)) {
+        errors.push(
+          `Duplicate Mini-App asset filename "${assetName}" (from "${assetPath}"). Companion assets must have unique filenames.`,
+        );
+        continue;
+      }
+      seenAssetNames.add(assetName);
+      try {
+        const assetBytes = readContainedBinaryFile(loaded.rootDir, assetPath, "miniApp asset");
+        const verified = verifyMiniAppAssetFile(assetName, assetBytes);
+        if (!verified.ok) {
+          errors.push(verified.error);
+          continue;
+        }
+        totalAssetBytes += assetBytes.byteLength;
+        filesChecked.push(assetPath);
+        if (verified.isText) {
+          filesToScan.push({
+            file: assetPath,
+            content: Buffer.from(assetBytes).toString("utf8"),
+          });
+        }
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (totalAssetBytes > SPECIALIST_MINI_APP_ASSETS_TOTAL_MAX_BYTES) {
+      errors.push(
+        `Total Mini-App companion assets size (${totalAssetBytes} bytes) exceeds the ${SPECIALIST_MINI_APP_ASSETS_TOTAL_MAX_BYTES} byte (8 MiB) limit.`,
+      );
     }
   }
 
@@ -547,6 +619,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   if (evalsContent !== null) {
     filesChecked.push(loaded.manifest.evalsFile);
     filesToScan.push({ file: loaded.manifest.evalsFile, content: evalsContent });
+    bundleTextFiles.push({ file: loaded.manifest.evalsFile, content: evalsContent });
     try {
       const parsedEvals: unknown = JSON.parse(evalsContent);
       const suiteCheck = evalSuiteSchema.safeParse(parsedEvals);
@@ -561,13 +634,13 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     }
   }
 
-  const totalTextBytes = filesToScan.reduce(
+  const totalTextBytes = bundleTextFiles.reduce(
     (sum, item) => sum + Buffer.byteLength(item.content, "utf8"),
     0,
   );
   if (totalTextBytes > MAX_BUNDLE_UPLOAD_BYTES) {
     errors.push(
-      `Total specialist bundle text size (${totalTextBytes} bytes) exceeds the ${MAX_BUNDLE_UPLOAD_BYTES} byte upload limit (API cap: 512 KiB).`,
+      `Total specialist bundle text size (${totalTextBytes} bytes) exceeds the ${MAX_BUNDLE_UPLOAD_BYTES} byte upload limit.`,
     );
   }
 

@@ -1,5 +1,13 @@
-import { loadManifest, readContainedRegularFile, type SpecialistManifest } from "./manifest.js";
-import { compilePartnerFunctionSource, resolveCompiledFunctionEntry } from "./ts-function.js";
+import {
+  loadManifest,
+  readContainedBinaryFile,
+  readContainedRegularFile,
+  verifyMiniAppAssetFile,
+  type SpecialistFunctionBilling,
+  type SpecialistManifest,
+} from "./manifest.js";
+import { bundlePartnerFunction } from "./function-bundler.js";
+import { resolveCompiledFunctionEntry } from "./ts-function.js";
 
 /** Loaded skill file attached to a specialist bundle. */
 export type LoadedSkillFile = {
@@ -8,15 +16,27 @@ export type LoadedSkillFile = {
   content: string;
 };
 
-/** Loaded sandboxed JS/MJS/TS function file attached to a specialist bundle (transpiled to JS). */
+/** Loaded sandboxed JS/MJS/TS function file attached to a specialist bundle (transpiled & bundled to ESM JS). */
 export type LoadedFunctionFile = {
   name: string;
   description: string;
   entry: string;
   sourceEntry?: string | undefined;
   parameters?: Record<string, unknown> | undefined;
+  allowedHosts?: string[] | undefined;
+  billing?: SpecialistFunctionBilling | undefined;
   content: string;
   transpiled?: boolean | undefined;
+  bundled?: boolean | undefined;
+  importedFiles?: string[] | undefined;
+};
+
+/** Loaded companion static/WASM asset declared on `manifest.miniApp.assets[]`. */
+export type LoadedMiniAppAssetFile = {
+  name: string;
+  path: string;
+  contentType: string;
+  bytes: Uint8Array;
 };
 
 /** Rewrite `manifest.functions[].entry` from `.ts`/`.mts` to compiled `.js`/`.mjs` for bundles. */
@@ -38,6 +58,7 @@ export type LoadedMiniAppFile = {
   entry: string;
   autoOpen?: boolean | undefined;
   content: string;
+  assets?: LoadedMiniAppAssetFile[] | undefined;
 };
 
 /** Fully loaded specialist files from disk. */
@@ -94,18 +115,39 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     };
   });
   const functions: LoadedFunctionFile[] = (loaded.manifest.functions ?? []).map((fn) => {
-    const rawContent = readContainedRegularFile(loaded.rootDir, fn.entry, "function");
-    const compiled = compilePartnerFunctionSource(rawContent, fn.entry);
+    const bundled = bundlePartnerFunction(loaded.rootDir, fn.entry);
     return {
       name: fn.name,
       description: fn.description,
-      entry: compiled.compiledEntry,
-      sourceEntry: compiled.sourceEntry,
+      entry: bundled.compiledEntry,
+      sourceEntry: bundled.sourceEntry,
       ...(fn.parameters ? { parameters: fn.parameters } : {}),
-      content: compiled.code,
-      transpiled: compiled.transpiled,
+      ...(fn.allowedHosts && fn.allowedHosts.length > 0 ? { allowedHosts: fn.allowedHosts } : {}),
+      ...(fn.billing ? { billing: fn.billing } : {}),
+      content: bundled.code,
+      transpiled: bundled.transpiled,
+      bundled: bundled.bundled,
+      ...(bundled.importedFiles.length > 0
+        ? { importedFiles: bundled.importedFiles.map((f) => f.path) }
+        : {}),
     };
   });
+  const miniAppAssets: LoadedMiniAppAssetFile[] = [];
+  if (loaded.manifest.miniApp?.assets) {
+    for (const assetPath of loaded.manifest.miniApp.assets) {
+      const assetName = assetPath.split("/").pop() ?? assetPath;
+      const bytes = readContainedBinaryFile(loaded.rootDir, assetPath, "miniApp asset");
+      const verified = verifyMiniAppAssetFile(assetName, bytes);
+      if (verified.ok) {
+        miniAppAssets.push({
+          name: assetName,
+          path: assetPath,
+          contentType: verified.contentType,
+          bytes,
+        });
+      }
+    }
+  }
   const miniApp: LoadedMiniAppFile | undefined = loaded.manifest.miniApp
     ? {
         title: loaded.manifest.miniApp.title,
@@ -115,6 +157,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
           ? { autoOpen: loaded.manifest.miniApp.autoOpen }
           : {}),
         content: readContainedRegularFile(loaded.rootDir, loaded.manifest.miniApp.entry, "miniApp"),
+        ...(miniAppAssets.length > 0 ? { assets: miniAppAssets } : {}),
       }
     : undefined;
   const evalsContent = readContainedRegularFile(

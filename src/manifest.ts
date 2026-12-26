@@ -39,6 +39,125 @@ export const SPECIALIST_LOOKS = [
 export type SpecialistLook = (typeof SPECIALIST_LOOKS)[number];
 
 export const SPECIALIST_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+export const SPECIALIST_FUNCTION_MAX_BYTES = 262_144;
+export const SPECIALIST_FUNCTIONS_TOTAL_MAX_BYTES = 524_288;
+export const SPECIALIST_MINI_APP_ASSET_MAX_BYTES = 2 * 1024 * 1024;
+export const SPECIALIST_MINI_APP_ASSETS_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
+export const SPECIALIST_MINI_APP_MAX_ASSETS = 16;
+
+export const MINI_APP_ASSET_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
+export const MINI_APP_ASSET_PATH_RE =
+  /^(?:app|assets)\/[a-zA-Z0-9._/-]+\.(?:js|mjs|wasm|webp|png|jpg|jpeg|svg|json|css|woff2)$/i;
+
+const MINI_APP_ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  js: "application/javascript; charset=utf-8",
+  mjs: "application/javascript; charset=utf-8",
+  wasm: "application/wasm",
+  webp: "image/webp",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  svg: "image/svg+xml",
+  json: "application/json; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  woff2: "font/woff2",
+};
+
+const UNSAFE_SVG_ASSET_PATTERNS: readonly RegExp[] = [
+  /<script\b/i,
+  /<foreignObject\b/i,
+  /\bon[a-z]+\s*=/i,
+  /javascript\s*:/i,
+  /vbscript\s*:/i,
+  /data\s*:\s*text\/html/i,
+];
+
+/** Verify a local Mini-App companion asset's filename, extension allowlist, magic bytes, and safety. */
+export function verifyMiniAppAssetFile(
+  assetName: string,
+  bytes: Uint8Array,
+): { ok: true; ext: string; contentType: string; isText: boolean } | { ok: false; error: string } {
+  const trimmed = assetName.trim();
+  if (!MINI_APP_ASSET_NAME_RE.test(trimmed) || trimmed.includes("..")) {
+    return {
+      ok: false,
+      error: `Mini-App asset name "${trimmed}" must be a safe filename without path separators.`,
+    };
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > SPECIALIST_MINI_APP_ASSET_MAX_BYTES) {
+    return {
+      ok: false,
+      error: `Mini-App asset "${trimmed}" must be between 1 byte and ${SPECIALIST_MINI_APP_ASSET_MAX_BYTES} bytes.`,
+    };
+  }
+  const dot = trimmed.lastIndexOf(".");
+  const ext = dot > 0 ? trimmed.slice(dot + 1).toLowerCase() : "";
+  const contentType = MINI_APP_ASSET_MIME_BY_EXT[ext];
+  if (!ext || !contentType) {
+    return {
+      ok: false,
+      error: `Mini-App asset "${trimmed}" has unsupported extension. Allowed: .js, .mjs, .wasm, .webp, .png, .jpg, .jpeg, .svg, .json, .css, .woff2.`,
+    };
+  }
+  if (ext === "wasm") {
+    if (
+      bytes.byteLength < 8 ||
+      bytes[0] !== 0x00 ||
+      bytes[1] !== 0x61 ||
+      bytes[2] !== 0x73 ||
+      bytes[3] !== 0x6d
+    ) {
+      return { ok: false, error: `Mini-App asset "${trimmed}" is not a valid WebAssembly binary.` };
+    }
+    return { ok: true, ext, contentType, isText: false };
+  }
+  if (ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp") {
+    const raster = detectRasterAvatar(bytes);
+    const expected = ext === "jpeg" ? "jpg" : ext;
+    if (!raster || raster.ext !== expected) {
+      return {
+        ok: false,
+        error: `Mini-App asset "${trimmed}" does not match valid ${expected.toUpperCase()} magic bytes.`,
+      };
+    }
+    return { ok: true, ext: expected, contentType: raster.contentType, isText: false };
+  }
+  if (ext === "woff2") {
+    if (
+      bytes.byteLength < 4 ||
+      bytes[0] !== 0x77 ||
+      bytes[1] !== 0x4f ||
+      bytes[2] !== 0x46 ||
+      bytes[3] !== 0x32
+    ) {
+      return { ok: false, error: `Mini-App asset "${trimmed}" is not a valid WOFF2 font file.` };
+    }
+    return { ok: true, ext, contentType, isText: false };
+  }
+  if (bytes.includes(0x00)) {
+    return { ok: false, error: `Text Mini-App asset "${trimmed}" must not contain NUL bytes.` };
+  }
+  const text = Buffer.from(bytes).toString("utf8");
+  if (ext === "json") {
+    try {
+      JSON.parse(text);
+    } catch {
+      return { ok: false, error: `Mini-App asset "${trimmed}" is not valid JSON.` };
+    }
+  }
+  if (ext === "svg") {
+    if (!/<svg\b/i.test(text)) {
+      return { ok: false, error: `SVG Mini-App asset "${trimmed}" must contain an <svg> root.` };
+    }
+    if (UNSAFE_SVG_ASSET_PATTERNS.some((pattern) => pattern.test(text))) {
+      return {
+        ok: false,
+        error: `SVG Mini-App asset "${trimmed}" must not contain scripts, event handlers, javascript: URLs, or foreignObject.`,
+      };
+    }
+  }
+  return { ok: true, ext, contentType, isText: true };
+}
 
 /** Verify PNG, JPEG, or WebP raster magic bytes (rejects SVG/HTML uploads). */
 export function detectRasterAvatar(
@@ -105,6 +224,16 @@ export const specialistToolBillingSchema = z
     "defaultFeeTokens cannot exceed maxFeeTokens",
   );
 
+/** Billing metadata for bundled functions (canonical per_call cap or fixed feeTokens shorthand). */
+export const specialistFunctionBillingSchema = z.union([
+  specialistToolBillingSchema,
+  z.strictObject({
+    mode: z.literal("per_call").optional(),
+    feeTokens: z.int().min(1).max(5_000_000),
+  }),
+]);
+export type SpecialistFunctionBilling = z.infer<typeof specialistFunctionBillingSchema>;
+
 export const specialistToolSchema = z.union([
   z.string().trim().min(1).max(64),
   z.strictObject({
@@ -112,7 +241,7 @@ export const specialistToolSchema = z.union([
     description: z.string().trim().min(1).max(300),
     endpoint: z.string().url().optional(),
     transport: z.enum(["http_get", "mcp"]).optional(),
-    method: z.enum(["GET", "POST", "PUT", "DELETE"]).optional(),
+    method: z.enum(["GET"]).optional(),
     parameters: z.record(z.string(), z.unknown()).optional(),
     requiresConfirmation: z.boolean().optional(),
     billing: specialistToolBillingSchema.optional(),
@@ -135,6 +264,7 @@ export const specialistFunctionSchema = z.strictObject({
   ),
   parameters: z.record(z.string(), z.unknown()).optional(),
   allowedHosts: z.array(z.string().trim().min(1).max(255)).max(4).optional(),
+  billing: specialistFunctionBillingSchema.optional(),
 });
 export type SpecialistFunction = z.infer<typeof specialistFunctionSchema>;
 
@@ -150,6 +280,15 @@ export const specialistMiniAppSchema = z.strictObject({
     "Mini-App entry must be an .html file under app/ (e.g. app/index.html)",
   ),
   autoOpen: z.boolean().optional(),
+  assets: z
+    .array(
+      safeRelativePathSchema.refine(
+        (value) => MINI_APP_ASSET_PATH_RE.test(value),
+        "Mini-App assets must be under app/ or assets/ with an allowed extension (.js, .mjs, .wasm, .webp, .png, .jpg, .jpeg, .svg, .json, .css, .woff2)",
+      ),
+    )
+    .max(SPECIALIST_MINI_APP_MAX_ASSETS)
+    .optional(),
 });
 export type SpecialistMiniApp = z.infer<typeof specialistMiniAppSchema>;
 
@@ -211,6 +350,25 @@ export const specialistCapabilitiesSchema = z.strictObject({
   googleDrive: z.boolean().optional(),
   socialMedia: z.boolean().optional(),
   metaAds: z.boolean().optional(),
+  searchConsole: z.boolean().optional(),
+  pageSpeed: z.boolean().optional(),
+  productCards: z.boolean().optional(),
+  structuredRecords: z.boolean().optional(),
+  customSkills: z.boolean().optional(),
+  connectors: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .regex(
+          /^[a-z][a-z0-9_-]{0,63}$/,
+          "Connector key must be lowercase alphanumeric with '-' or '_'",
+        ),
+    )
+    .max(16)
+    .optional(),
 });
 export type SpecialistCapabilities = z.infer<typeof specialistCapabilitiesSchema>;
 
@@ -402,6 +560,37 @@ export const specialistListingSchema = z.strictObject({
 });
 export type SpecialistListing = z.infer<typeof specialistListingSchema>;
 
+const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const PUBLIC_SHARE_ID_RE = /^sh_[a-f0-9]{20,32}$/;
+
+function isPublicPublisherUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    IPV4_LITERAL_RE.test(hostname) ||
+    hostname.includes(":") ||
+    hostname.startsWith("[") ||
+    !hostname.includes(".")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** Zod schema for `agenticos.specialist.json`. */
 export const specialistManifestSchema = z
   .strictObject({
@@ -425,6 +614,27 @@ export const specialistManifestSchema = z
     category: z.string().trim().min(1).max(64),
     look: z.enum(SPECIALIST_LOOKS).optional(),
     avatar: safeRelativePathSchema.optional(),
+    publisherName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .refine((value) => !value.includes("@"), "publisherName must not contain an email address")
+      .optional(),
+    publisherUrl: z
+      .string()
+      .trim()
+      .max(200)
+      .refine(
+        (value) => isPublicPublisherUrl(value),
+        "publisherUrl must be a public https:// URL (no localhost, IP literals, or embedded credentials)",
+      )
+      .optional(),
+    sampleShareId: z
+      .string()
+      .trim()
+      .regex(PUBLIC_SHARE_ID_RE, "sampleShareId must match sh_<20-32 lowercase hex chars>")
+      .optional(),
     summary: z.string().trim().min(1).max(500),
     promptFile: safeRelativePathSchema,
     skills: z.array(safeRelativePathSchema),

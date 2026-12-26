@@ -1,6 +1,13 @@
 export {
   MANIFEST_FILENAME,
+  MINI_APP_ASSET_NAME_RE,
+  MINI_APP_ASSET_PATH_RE,
   PRICING_MODES,
+  SPECIALIST_FUNCTION_MAX_BYTES,
+  SPECIALIST_FUNCTIONS_TOTAL_MAX_BYTES,
+  SPECIALIST_MINI_APP_ASSET_MAX_BYTES,
+  SPECIALIST_MINI_APP_ASSETS_TOTAL_MAX_BYTES,
+  SPECIALIST_MINI_APP_MAX_ASSETS,
   formatZodError,
   loadManifest,
   locateManifest,
@@ -9,25 +16,36 @@ export {
   safeRelativePathSchema,
   specialistManifestSchema,
   specialistCapabilitiesSchema,
+  specialistFunctionBillingSchema,
   specialistFunctionSchema,
   specialistListingLocaleSchema,
   specialistListingSchema,
   specialistListingWorkedExampleSchema,
   specialistMemorySchema,
+  specialistMiniAppSchema,
   specialistPricingSchema,
   specialistToolSchema,
+  verifyMiniAppAssetFile,
   type LoadedManifest,
   type PricingMode,
   type SpecialistCapabilities,
   type SpecialistFunction,
+  type SpecialistFunctionBilling,
   type SpecialistListing,
   type SpecialistListingLocale,
   type SpecialistListingWorkedExample,
   type SpecialistManifest,
   type SpecialistMemory,
+  type SpecialistMiniApp,
   type SpecialistPricing,
   type SpecialistTool,
 } from "./manifest.js";
+export {
+  bundlePartnerFunction,
+  runPartnerFunctionLocally,
+  type BundledPartnerFunction,
+  type LocalFunctionRunResult,
+} from "./function-bundler.js";
 export {
   assertNoInternalCostLeak,
   scanFilesForSecurityIssues,
@@ -201,6 +219,34 @@ export {
   type ProbeCommandResult,
   type ProbeResultData,
 } from "./commands/probe.js";
+export {
+  fnTestCommand,
+  type FnTestCommandOptions,
+  type FnTestCommandResult,
+} from "./commands/fn.js";
+export {
+  avatarCommand,
+  type AvatarAction,
+  type AvatarCommandOptions,
+  type AvatarCommandResult,
+} from "./commands/avatar.js";
+export {
+  formatWidgetSummary,
+  widgetCommand,
+  type PartnerWidgetView,
+  type WidgetAction,
+  type WidgetCommandOptions,
+  type WidgetCommandResult,
+} from "./commands/widget.js";
+export {
+  formatRatingsReport,
+  ratingsCommand,
+  type FeedbackReportItem,
+  type RatingItem,
+  type RatingsCommandOptions,
+  type RatingsCommandResult,
+  type RatingsSummary,
+} from "./commands/ratings.js";
 export {
   CliError,
   EXIT_CODES,

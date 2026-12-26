@@ -326,12 +326,15 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     handles.push(server);
     expect(server.mode).toBe("cloud");
 
-    // 1. Dev Console HTML with strict opaque sandbox iframe + CSP
+    // 1. Dev Console HTML with strict opaque sandbox iframes + production CSP parity
     const consoleRes = await fetch(server.consoleUrl);
     expect(consoleRes.status).toBe(200);
     const consoleHtml = await consoleRes.text();
     expect(consoleHtml).toContain("Cloud Dev Bot");
-    expect(consoleHtml).toContain('sandbox="allow-scripts"');
+    expect(consoleHtml).toContain('sandbox="allow-scripts allow-modals allow-downloads"');
+    expect(consoleHtml).not.toContain("allow-same-origin");
+    expect(consoleHtml).toContain("'wasm-unsafe-eval' blob:");
+    expect(consoleHtml).toContain("worker-src blob:");
     expect(consoleHtml).toContain("connect-src 'none'");
 
     // 2. First cloud /chat turn
@@ -513,5 +516,118 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
       await server.close();
       await new Promise<void>((resolveClose) => localApi.close(() => resolveClose()));
     }
+  });
+
+  it("serializes bundled miniApp for cloud dev turns, exposes live /mini-app + hot-reload, and renders Mini-App tab with window.agenticosCanvas bridge", async () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "mini-dev-studio");
+    initCommand({
+      slug: "mini-dev-studio",
+      targetDir: specialistDir,
+      name: "Mini Dev Studio",
+      template: "mini-app",
+    });
+
+    const seenCloudBodies: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v2/partners/dev-session/turn")) {
+        seenCloudBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              status: "completed",
+              roleId: "mini-dev-studio",
+              slug: "mini-dev-studio",
+              reply: "Mini-App cloud reply.",
+              modelLabel: "test-cloud",
+              tokensUsed: 42,
+              latencyMs: 12,
+              toolsCalled: [],
+              surfacesRendered: [],
+              surfacePayloads: [],
+              artifact: null,
+              canvasPublished: false,
+              canvasSandboxWarnings: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const server = await startDevServer({
+      dir: specialistDir,
+      host: "127.0.0.1",
+      port: 0,
+      cloud: true,
+      watch: false,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_minidevk1234",
+      fetchImpl: mockFetch,
+    });
+    handles.push(server);
+
+    // 1. /health advertises Mini-App availability and endpoint
+    const healthRes = await fetch(server.healthUrl);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      hasMiniApp: boolean;
+      miniAppEndpoint: string;
+    };
+    expect(healthJson.hasMiniApp).toBe(true);
+    expect(healthJson.miniAppEndpoint).toBe("/mini-app");
+
+    // 2. GET /mini-app returns the local app/index.html and updates on hot-reload
+    const miniAppRes1 = await fetch(server.miniAppUrl);
+    expect(miniAppRes1.status).toBe(200);
+    const miniAppJson1 = (await miniAppRes1.json()) as {
+      available: boolean;
+      miniApp: { title: string; entry: string; autoOpen: boolean; html: string };
+    };
+    expect(miniAppJson1.available).toBe(true);
+    expect(miniAppJson1.miniApp.entry).toBe("app/index.html");
+    expect(miniAppJson1.miniApp.autoOpen).toBe(true);
+    expect(miniAppJson1.miniApp.html).toContain("Calculate Estimate");
+
+    const miniAppPath = join(specialistDir, "app/index.html");
+    writeFileSync(
+      miniAppPath,
+      `${readFileSync(miniAppPath, "utf8")}\n<!-- MINIAPP_RELOAD_TOKEN -->\n`,
+      "utf8",
+    );
+    expect(server.reload().ok).toBe(true);
+    const miniAppJson2 = (await (await fetch(server.miniAppUrl)).json()) as {
+      miniApp: { html: string };
+    };
+    expect(miniAppJson2.miniApp.html).toContain("MINIAPP_RELOAD_TOKEN");
+
+    // 3. Dev Console renders the Mini-App tab, prod CSP/sandbox, and agenticosCanvas bridge (incl. assets, storage, callFunction)
+    const consoleHtml = await (await fetch(server.consoleUrl)).text();
+    expect(consoleHtml).toContain('id="tabMiniApp"');
+    expect(consoleHtml).toContain('id="miniAppFrame"');
+    expect(consoleHtml).toContain('sandbox="allow-scripts allow-modals allow-downloads"');
+    expect(consoleHtml).toContain("'wasm-unsafe-eval' blob:");
+    expect(consoleHtml).toContain("worker-src blob:");
+    expect(consoleHtml).toContain("window.agenticosCanvas=");
+    expect(consoleHtml).toContain("agenticos:canvas-action");
+    expect(consoleHtml).toContain("agenticos:canvas-storage");
+    expect(consoleHtml).toContain("agenticos:canvas-call-function");
+    expect(consoleHtml).toContain("agenticos:host-message");
+    expect(consoleHtml).toContain("Send to Mini-App");
+
+    // 4. Cloud dev turn serializes app/index.html inside files[]
+    const chatRes = await fetch(server.chatUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Open the tool" }),
+    });
+    expect(chatRes.status).toBe(200);
+    const sentFiles = seenCloudBodies[0]?.files as Array<{ path: string; content: string }>;
+    const sentMiniApp = sentFiles.find((f) => f.path === "app/index.html");
+    expect(sentMiniApp).toBeDefined();
+    expect(sentMiniApp?.content).toContain("MINIAPP_RELOAD_TOKEN");
   });
 });

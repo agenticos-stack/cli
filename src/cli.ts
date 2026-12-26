@@ -22,6 +22,10 @@ import { keysCommand, type KeysAction } from "./commands/keys.js";
 import { probeCommand } from "./commands/probe.js";
 import { secretsCommand, type SecretsAction } from "./commands/secrets.js";
 import { formatLogsReport, logsCommand } from "./commands/logs.js";
+import { fnTestCommand } from "./commands/fn.js";
+import { avatarCommand, type AvatarAction } from "./commands/avatar.js";
+import { formatWidgetSummary, widgetCommand, type WidgetAction } from "./commands/widget.js";
+import { formatRatingsReport, ratingsCommand } from "./commands/ratings.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -42,16 +46,23 @@ export type ParsedCliInvocation = {
   version: boolean;
 };
 
-const REPEATABLE_VALUE_FLAGS = new Set(["tunnel"]);
+const REPEATABLE_VALUE_FLAGS = new Set(["tunnel", "origin"]);
 
 const VALUE_FLAGS = new Set([
+  "accent-color",
   "api-key",
   "api-url",
+  "args",
+  "auth-mode",
   "category",
+  "currency",
+  "daily-token-cap",
   "dir",
   "email",
+  "enabled",
   "endpoint",
   "expires",
+  "greeting",
   "header",
   "host",
   "label",
@@ -60,10 +71,13 @@ const VALUE_FLAGS = new Set([
   "mcp-url",
   "model",
   "name",
+  "origin",
   "otp",
   "port",
+  "position",
   "prefix",
   "profile",
+  "rate-limit",
   "slug",
   "status",
   "template",
@@ -83,12 +97,14 @@ const BOOLEAN_FLAGS = new Set([
   "dry-run",
   "force",
   "help",
+  "hmac-secret",
   "json",
   "judge",
   "live",
   "no-browser",
   "no-watch",
   "offline",
+  "public-key",
   "trace",
   "verify",
   "version",
@@ -201,10 +217,14 @@ export function cliHelpText(): string {
     "  whoami                 Verify stored credentials and display active partner identity",
     "  logout                 Remove stored local Partner CLI credentials",
     "  keys [list|create|revoke]  Manage scoped aosk_ Partner API keys",
-    "  init <slug>            Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app)",
-    "  validate               Validate manifest, files, functions, tool SSRF rules, bundle size, and security",
+    "  init <slug>            Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app, --currency USD)",
+    "  validate               Validate manifest, files, functions, Mini-App assets, tool SSRF rules, bundle size, and security",
+    "  fn test <name>         Run a bundled function locally in isolated VM or remotely (--args '<json>', --live)",
     "  eval                   Execute specialist eval suite (--live [--judge] [--trace])",
     "  dev                    Start Dev Console UI (/), hot-reload, /trace, /chat & MCP (/mcp) (--cloud/--offline, --tunnel)",
+    "  avatar [set|delete]    Upload a PNG/JPEG/WebP specialist avatar (--draft) or delete the current avatar",
+    "  widget [get|set|rotate-key]  Inspect, configure, or rotate keys on a specialist's embeddable website widget",
+    "  ratings [slug]         View owner ratings, star distribution, and anonymized buyer feedback",
     "  secrets [list|set|delete]  Manage encrypted host-pinned API secrets for a specialist",
     "  logs [slug]            View anonymized run reliability, latency, and error categories (--window, --status, --limit)",
     "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run / --live [--judge])",
@@ -377,6 +397,7 @@ export async function runCli(
           targetDir: stringFlag(parsed.flags, "dir"),
           name: stringFlag(parsed.flags, "name"),
           category: stringFlag(parsed.flags, "category"),
+          currency: stringFlag(parsed.flags, "currency"),
           template: rawTemplate as InitTemplate | undefined,
           force: boolFlag(parsed.flags, "force"),
         });
@@ -473,6 +494,11 @@ export async function runCli(
           if (result.skippedLiveAssertions && result.skippedLiveAssertions.length > 0) {
             io.stderr(
               `Warning: Local static eval skipped live-only assertion(s): ${result.skippedLiveAssertions.join(", ")}. Run "agenticos publish --draft && agenticos eval --live" to verify them.\n`,
+            );
+          }
+          if (result.skippedLiveCases && result.skippedLiveCases > 0) {
+            io.stderr(
+              `Warning: Suite defines ${result.suiteTotalCases ?? result.total + result.skippedLiveCases} eval cases, but --live runs the first ${result.total} (${result.skippedLiveCases} skipped). Run \`agenticos test --draft\` to verify additional cases.\n`,
             );
           }
         }
@@ -1051,6 +1077,177 @@ export async function runCli(
           writeJson({ ok: true, command, ...result });
         } else {
           io.stdout(formatLogsReport(result));
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "fn": {
+        const sub = parsed.positionals[0]?.trim().toLowerCase();
+        if (sub !== "test") {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Usage: agenticos fn test <name> [--args '<json>'] [--live] [--dir <path>] [--slug <slug>]",
+          );
+        }
+        const fnName = parsed.positionals[1];
+        if (!fnName) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Usage: agenticos fn test <name> [--args '<json>'] [--live]",
+          );
+        }
+        const result = await fnTestCommand({
+          name: fnName,
+          argsJson: stringFlag(parsed.flags, "args"),
+          live: boolFlag(parsed.flags, "live"),
+          dir: stringFlag(parsed.flags, "dir"),
+          slug: stringFlag(parsed.flags, "slug"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ command, ...result });
+        } else {
+          const modeLabel = result.mode === "live" ? "LIVE V8" : "LOCAL VM";
+          io.stdout(
+            `Function "${result.name}" [${modeLabel}] ${result.ok ? "OK" : "ERROR"} (${result.latencyMs}ms)\n`,
+          );
+          if (result.logs.length > 0) {
+            io.stdout(`Logs:\n  ${result.logs.join("\n  ")}\n`);
+          }
+          if (result.ok) {
+            io.stdout(`Output:\n${JSON.stringify(result.value ?? null, null, 2)}\n`);
+          } else {
+            io.stderr(`Error: ${result.error ?? "Function execution failed"}\n`);
+          }
+        }
+        return result.ok ? EXIT_CODES.OK : EXIT_CODES.RUNTIME_ERROR;
+      }
+
+      case "avatar": {
+        const rawAction = parsed.positionals[0]?.trim().toLowerCase();
+        if (rawAction !== "set" && rawAction !== "delete") {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Usage: agenticos avatar set <path> [--slug <slug>] [--draft] | agenticos avatar delete [--slug <slug>]",
+          );
+        }
+        const action: AvatarAction = rawAction;
+        const result = await avatarCommand({
+          action,
+          filePath: action === "set" ? parsed.positionals[1] : undefined,
+          slug: stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          draft: boolFlag(parsed.flags, "draft"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else if (result.action === "delete") {
+          io.stdout(`Deleted avatar for "${result.slug}" (${result.specialistId}).\n`);
+        } else {
+          io.stdout(
+            `Uploaded avatar for "${result.slug}" (${result.bytes} bytes, ${result.contentType})${result.draft ? " [draft]" : ""}\n${result.avatarUrl ? `URL: ${result.avatarUrl}\n` : ""}`,
+          );
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "widget": {
+        const rawSub = (parsed.positionals[0] ?? "get").trim().toLowerCase();
+        if (rawSub !== "get" && rawSub !== "set" && rawSub !== "rotate-key") {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Usage: agenticos widget [get|set|rotate-key] [--slug <slug>] [options]",
+          );
+        }
+        const action: WidgetAction = rawSub;
+        const rawEnabled = stringFlag(parsed.flags, "enabled")?.trim().toLowerCase();
+        let enabledVal: boolean | undefined;
+        if (rawEnabled !== undefined) {
+          if (rawEnabled !== "true" && rawEnabled !== "false") {
+            throw new CliError(EXIT_CODES.USAGE_ERROR, 'Flag --enabled must be "true" or "false".');
+          }
+          enabledVal = rawEnabled === "true";
+        }
+        const rawAuthMode = stringFlag(parsed.flags, "auth-mode")?.trim().toLowerCase();
+        if (rawAuthMode !== undefined && rawAuthMode !== "turnstile" && rawAuthMode !== "hmac") {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            'Flag --auth-mode must be "turnstile" or "hmac".',
+          );
+        }
+        const rawPosition = stringFlag(parsed.flags, "position")?.trim().toLowerCase();
+        if (
+          rawPosition !== undefined &&
+          rawPosition !== "bottom-right" &&
+          rawPosition !== "bottom-left"
+        ) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            'Flag --position must be "bottom-right" or "bottom-left".',
+          );
+        }
+        const originList = parsed.multiFlags?.origin
+          ?.flatMap((entry) => entry.split(","))
+          .map((item) => item.trim())
+          .filter(Boolean);
+        const result = await widgetCommand({
+          action,
+          slug:
+            stringFlag(parsed.flags, "slug") ??
+            (action === "get" ? parsed.positionals[1] : undefined),
+          dir: stringFlag(parsed.flags, "dir"),
+          enabled: enabledVal,
+          allowedOrigins: originList && originList.length > 0 ? originList : undefined,
+          authMode: rawAuthMode as "turnstile" | "hmac" | undefined,
+          dailyTokenCap: parseNumberFlag(parsed.flags, "daily-token-cap"),
+          rateLimitPerHour: parseNumberFlag(parsed.flags, "rate-limit"),
+          label: stringFlag(parsed.flags, "label"),
+          greeting: stringFlag(parsed.flags, "greeting"),
+          position: rawPosition as "bottom-right" | "bottom-left" | undefined,
+          accentColor: stringFlag(parsed.flags, "accent-color"),
+          rotatePublicKey: parsed.flags["public-key"] === true ? true : undefined,
+          rotateHmacSecret: boolFlag(parsed.flags, "hmac-secret"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${formatWidgetSummary(result)}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "ratings": {
+        const result = await ratingsCommand({
+          slug: parsed.positionals[0] ?? stringFlag(parsed.flags, "slug"),
+          dir: stringFlag(parsed.flags, "dir"),
+          apiUrl: stringFlag(parsed.flags, "api-url"),
+          apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+          configDir,
+          profile,
+          env,
+          fetchImpl,
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${formatRatingsReport(result)}\n`);
         }
         return EXIT_CODES.OK;
       }
