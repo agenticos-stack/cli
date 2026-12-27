@@ -327,6 +327,41 @@ const hostActions = z
     "Duplicate host action",
   );
 
+// Standalone mirror of the server's specialistContextSchema.
+const contextAccess = z.enum(["disabled", "read", "read_write"]);
+const contextSource = z.discriminatedUnion("reuse", [
+  z.strictObject({
+    id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+    tool: z.string().trim().min(1).max(64),
+    reuse: z.literal("public"),
+    ttlSeconds: z.number().int().min(1).max(86_400),
+  }),
+  z.strictObject({
+    id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+    tool: z.string().trim().min(1).max(64),
+    reuse: z.literal("private"),
+  }),
+]);
+const specialistContextSchema = z.strictObject({
+  memory: z
+    .strictObject({
+      user: contextAccess.optional(),
+      specialist: contextAccess.optional(),
+      business: contextAccess.optional(),
+    })
+    .optional(),
+  sources: z
+    .array(contextSource)
+    .max(12)
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.id)).size === items.length &&
+        new Set(items.map((item) => item.tool)).size === items.length,
+      "Source ids and tools must be unique",
+    )
+    .optional(),
+});
+
 /** 3-tier memory configuration matching ConsumerAgentDO capabilities. */
 export const specialistMemorySchema = z.strictObject({
   thread: z.boolean(),
@@ -351,7 +386,7 @@ export const specialistCapabilitiesSchema = z.strictObject({
   socialMedia: z.boolean().optional(),
   metaAds: z.boolean().optional(),
   searchConsole: z.boolean().optional(),
-  pageSpeed: z.boolean().optional(),
+  analytics: z.boolean().optional(),
   productCards: z.boolean().optional(),
   structuredRecords: z.boolean().optional(),
   customSkills: z.boolean().optional(),
@@ -402,10 +437,10 @@ export const specialistImageReviewSchema = z.strictObject({
   mode: z.enum(["private"]).optional(),
   display: z.enum(["panel"]).optional(),
   locale: z.enum(["auto", "en", "zh-HK"]).optional(),
-  focusDetector: z.enum(["none", "dark-marks"]).optional(),
+  focusDetector: z.enum(["none"]).optional(),
   overlay: z
     .strictObject({
-      defaultGrid: z.enum(["none", "thirds", "mi", "jiugong", "bagua"]).optional(),
+      defaultGrid: z.enum(["none", "thirds"]).optional(),
       allowUserReference: z.boolean().optional(),
     })
     .optional(),
@@ -648,6 +683,7 @@ export const specialistManifestSchema = z
     modelMode: z.enum(["default", "pinned"]).optional(),
     delegateModels: z.array(z.string().trim().min(1).max(160)).max(6).optional(),
     memory: specialistMemorySchema,
+    context: specialistContextSchema.optional(),
     capabilities: specialistCapabilitiesSchema.optional(),
     canvas: specialistCanvasSchema.optional(),
     imageReview: specialistImageReviewSchema.optional(),
@@ -674,9 +710,38 @@ export const specialistManifestSchema = z
       })
       .optional(),
     pricing: specialistPricingSchema,
+    visibility: z.enum(["public", "protected", "private"]).optional(),
+    allowPublicShare: z.boolean().optional(),
     evalsFile: safeRelativePathSchema,
   })
   .superRefine((manifest, ctx) => {
+    for (const [index, source] of (manifest.context?.sources ?? []).entries()) {
+      const matches = manifest.tools.filter(
+        (tool) => (typeof tool === "string" ? tool : tool.name) === source.tool,
+      );
+      const tool = matches[0];
+      if (matches.length !== 1) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["context", "sources", index, "tool"],
+          message: "Context source must reference exactly one tool",
+        });
+      } else if (
+        source.reuse === "public" &&
+        (typeof tool === "string" ||
+          !tool?.endpoint?.startsWith("https://") ||
+          (tool.transport !== undefined && tool.transport !== "http_get") ||
+          (tool.method !== undefined && tool.method !== "GET") ||
+          tool.requiresConfirmation === true ||
+          tool.billing !== undefined)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["context", "sources", index, "tool"],
+          message: "Public source requires an unbilled HTTP GET tool without confirmation",
+        });
+      }
+    }
     const required = manifest.imageReview?.requiredSkill;
     if (required === undefined) return;
     const matches = manifest.skills.filter(

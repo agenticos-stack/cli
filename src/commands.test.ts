@@ -28,7 +28,12 @@ import { pullCommand } from "./commands/pull.js";
 import { parseExpiresHours, previewCommand } from "./commands/preview.js";
 import { ratingsCommand } from "./commands/ratings.js";
 import { testCommand } from "./commands/test.js";
-import { trainCommand } from "./commands/train.js";
+import {
+  applyTrainProposal,
+  inspectTrainProposal,
+  saveTrainProposal,
+  trainCommand,
+} from "./commands/train.js";
 import { validateCommand } from "./commands/validate.js";
 import { widgetCommand } from "./commands/widget.js";
 import { bundlePartnerFunction } from "./function-bundler.js";
@@ -50,6 +55,190 @@ afterEach(() => {
 });
 
 describe("partner-cli commands & end-to-end workflows", () => {
+  it("reviews and applies the exact saved local improvement without another trainer call", async () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "review-bot", targetDir: dir });
+    const proposalPath = join(makeTempDir(), "proposal.json");
+    const original = readFileSync(join(dir, "skills/checklist.md"), "utf8");
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls++;
+      return new Response(
+        JSON.stringify({
+          data: {
+            reply: "Suggested improvement",
+            proposedPatch: {
+              skills: [
+                {
+                  action: "upsert",
+                  filename: "checklist.md",
+                  content: "# Reviewed\nNew guidance",
+                  summary: "Improve checklist",
+                },
+              ],
+              knowledge: [
+                {
+                  action: "upsert",
+                  filename: "reference.md",
+                  content: "# Reference\nFact",
+                  summary: "Add reference",
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    };
+    await saveTrainProposal({
+      feedback: "Improve the checklist",
+      dir,
+      proposalPath,
+      apiKey: "test",
+      fetchImpl,
+    });
+    expect(readFileSync(join(dir, "skills/checklist.md"), "utf8")).toBe(original);
+    expect(existsSync(join(dir, "knowledge/reference.md"))).toBe(false);
+    const reviewed = inspectTrainProposal(proposalPath);
+    expect(reviewed.changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "skills/checklist.md",
+          before: original,
+          after: "# Reviewed\nNew guidance\n",
+        }),
+        expect.objectContaining({
+          path: "knowledge/reference.md",
+          before: null,
+          after: "# Reference\nFact\n",
+        }),
+      ]),
+    );
+    applyTrainProposal({ dir, proposalPath, reviewedSha256: reviewed.sha256 });
+    expect(readFileSync(join(dir, "skills/checklist.md"), "utf8")).toBe(
+      "# Reviewed\nNew guidance\n",
+    );
+    expect(readFileSync(join(dir, "knowledge/reference.md"), "utf8")).toBe("# Reference\nFact\n");
+    expect(calls).toBe(1);
+    expect(() =>
+      applyTrainProposal({ dir, proposalPath, reviewedSha256: reviewed.sha256 }),
+    ).toThrow(/changed/);
+  });
+
+  it("rejects untracked files and symlink destinations without changing them", async () => {
+    const dir = makeTempDir();
+    const external = makeTempDir();
+    initCommand({ slug: "review-bot", targetDir: dir });
+    mkdirSync(join(dir, "knowledge"));
+    writeFileSync(join(dir, "knowledge/existing.md"), "keep");
+    symlinkSync(join(external, "outside.md"), join(dir, "knowledge/linked.md"));
+    const fetchImpl: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            reply: "Suggestion",
+            proposedPatch: {
+              knowledge: [
+                {
+                  action: "upsert",
+                  filename: "existing.md",
+                  content: "replace",
+                  summary: "replace",
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    await expect(
+      saveTrainProposal({
+        feedback: "Improve",
+        dir,
+        proposalPath: join(external, "proposal.json"),
+        apiKey: "test",
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/untracked/);
+    expect(readFileSync(join(dir, "knowledge/existing.md"), "utf8")).toBe("keep");
+    const symlinkFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            reply: "Suggestion",
+            proposedPatch: {
+              knowledge: [
+                { action: "upsert", filename: "linked.md", content: "replace", summary: "replace" },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    await expect(
+      saveTrainProposal({
+        feedback: "Improve",
+        dir,
+        proposalPath: join(external, "proposal.json"),
+        apiKey: "test",
+        fetchImpl: symlinkFetch,
+      }),
+    ).rejects.toThrow(/symlink/);
+    expect(existsSync(join(external, "outside.md"))).toBe(false);
+  });
+
+  it("rejects modified proposals, stale bundles, wrong specialists and unsafe trainer patches", async () => {
+    const dir = makeTempDir();
+    const other = makeTempDir();
+    initCommand({ slug: "review-bot", targetDir: dir });
+    initCommand({ slug: "other-bot", targetDir: other });
+    const proposalPath = join(makeTempDir(), "proposal.json");
+    const response =
+      (proposedPatch: unknown): typeof fetch =>
+      async () =>
+        new Response(JSON.stringify({ data: { reply: "Suggestion", proposedPatch } }), {
+          status: 200,
+        });
+    const options = { feedback: "Improve guidance", dir, proposalPath, apiKey: "test" };
+    await saveTrainProposal({
+      ...options,
+      fetchImpl: response({
+        skills: [
+          { action: "upsert", filename: "checklist.md", content: "# Better", summary: "Improve" },
+        ],
+      }),
+    });
+    const reviewed = inspectTrainProposal(proposalPath);
+    expect(() =>
+      applyTrainProposal({ dir: other, proposalPath, reviewedSha256: reviewed.sha256 }),
+    ).toThrow(/specialist/);
+    const text = readFileSync(proposalPath, "utf8");
+    writeFileSync(proposalPath, `${text} `);
+    expect(() =>
+      applyTrainProposal({ dir, proposalPath, reviewedSha256: reviewed.sha256 }),
+    ).toThrow(/SHA-256/);
+    writeFileSync(proposalPath, text);
+    writeFileSync(join(dir, "prompts/system.md"), "# Changed\n");
+    expect(() =>
+      applyTrainProposal({ dir, proposalPath, reviewedSha256: reviewed.sha256 }),
+    ).toThrow(/changed/);
+    for (const proposedPatch of [
+      {
+        knowledge: [{ action: "upsert", filename: "../system.md", content: "bad", summary: "bad" }],
+      },
+      { instructions: { next: "new instructions", summary: "bad" } },
+      { externalTools: [{ action: "remove", label: "tool", summary: "bad" }] },
+    ]) {
+      await expect(
+        saveTrainProposal({
+          ...options,
+          proposalPath: join(makeTempDir(), "unsafe.json"),
+          fetchImpl: response(proposedPatch),
+        }),
+      ).rejects.toThrow();
+    }
+  });
+
   it("scaffolds a starter specialist with init and passes validate + eval round-trip", async () => {
     const workspace = makeTempDir();
     const specialistDir = join(workspace, "hk-grant-advisor");
@@ -1583,7 +1772,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(result.manifest?.capabilities?.metaAds).toBe(true);
   });
 
-  it("validates searchConsole and pageSpeed capability flags in specialist manifests", async () => {
+  it("validates searchConsole and analytics capability flags in specialist manifests", async () => {
     const dir = makeTempDir();
     writeFileSync(
       join(dir, "prompt.md"),
@@ -1624,7 +1813,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
           interactiveCanvas: true,
           fileReading: false,
           searchConsole: true,
-          pageSpeed: true,
+          analytics: true,
         },
         pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
       }),
@@ -1634,7 +1823,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(result.errors).toEqual([]);
     expect(result.valid).toBe(true);
     expect(result.manifest?.capabilities?.searchConsole).toBe(true);
-    expect(result.manifest?.capabilities?.pageSpeed).toBe(true);
+    expect(result.manifest?.capabilities?.analytics).toBe(true);
   });
 
   it("validates manifests with localized EN and zhHk starterPrompts", async () => {
@@ -2118,9 +2307,9 @@ describe("partner-cli commands & end-to-end workflows", () => {
         workflow: "guided",
         display: "panel",
         locale: "zh-HK",
-        focusDetector: "dark-marks",
+        focusDetector: "none",
         overlay: {
-          defaultGrid: "mi",
+          defaultGrid: "thirds",
           allowUserReference: true,
         },
         benchmarks: {
@@ -2142,10 +2331,27 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(parsed.capabilities?.reminders).toBe(true);
     expect(parsed.canvas?.theme).toBe("editorial");
     expect(parsed.canvas?.inlineMaxHeightPx).toBe(420);
-    expect(parsed.imageReview?.focusDetector).toBe("dark-marks");
+    expect(parsed.imageReview?.focusDetector).toBe("none");
     expect(parsed.imageReview?.workflow).toBe("guided");
-    expect(parsed.imageReview?.overlay?.defaultGrid).toBe("mi");
+    expect(parsed.imageReview?.overlay?.defaultGrid).toBe("thirds");
     expect(parsed.imageReview?.benchmarks?.presets).toHaveLength(2);
+    expect(
+      specialistManifestSchema.safeParse({
+        ...parsed,
+        imageReview: { ...parsed.imageReview, focusDetector: ["dark", "marks"].join("-") },
+      }).success,
+    ).toBe(false);
+    for (const legacyGrid of ["mi", "jiugong", "bagua"]) {
+      expect(
+        specialistManifestSchema.safeParse({
+          ...parsed,
+          imageReview: {
+            ...parsed.imageReview,
+            overlay: { defaultGrid: legacyGrid },
+          },
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("requires an exact unique bundled skill for guided review", () => {

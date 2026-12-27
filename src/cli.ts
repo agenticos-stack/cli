@@ -10,7 +10,12 @@ import { publishCommand } from "./commands/publish.js";
 import { earningsCommand } from "./commands/earnings.js";
 import { testCommand } from "./commands/test.js";
 import { pullCommand } from "./commands/pull.js";
-import { trainCommand } from "./commands/train.js";
+import {
+  applyTrainProposal,
+  inspectTrainProposal,
+  saveTrainProposal,
+  trainCommand,
+} from "./commands/train.js";
 import { parseExpiresHours, previewCommand, type PreviewAction } from "./commands/preview.js";
 import { whoamiCommand } from "./commands/whoami.js";
 import { logoutCommand } from "./commands/logout.js";
@@ -50,6 +55,7 @@ const REPEATABLE_VALUE_FLAGS = new Set(["tunnel", "origin"]);
 
 const VALUE_FLAGS = new Set([
   "accent-color",
+  "apply-proposal",
   "api-key",
   "api-url",
   "args",
@@ -65,6 +71,7 @@ const VALUE_FLAGS = new Set([
   "greeting",
   "header",
   "host",
+  "inspect-proposal",
   "label",
   "limit",
   "max-testers",
@@ -77,7 +84,9 @@ const VALUE_FLAGS = new Set([
   "position",
   "prefix",
   "profile",
+  "reviewed-sha256",
   "rate-limit",
+  "save-proposal",
   "slug",
   "status",
   "template",
@@ -229,7 +238,9 @@ export function cliHelpText(): string {
     "  logs [slug]            View anonymized run reliability, latency, and error categories (--window, --status, --limit)",
     "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run / --live [--judge])",
     "  pull <slug>            Download an existing specialist (Draft if present) into local files",
-    '  train "<feedback>"     Send natural-language feedback to Specialist Trainer (--apply to write)',
+    '  train "<feedback>"     Send feedback to Specialist Trainer (--save-proposal <file> for review)',
+    "  train --inspect-proposal <file>   Show complete before/after changes and review SHA-256",
+    "  train --apply-proposal <file> --reviewed-sha256 <hash>   Apply the reviewed patch locally",
     "  test <prompt>          Run a live pre-publish test turn via MCP (--draft, --model)",
     "  probe <endpointUrl>    Probe an external http_get or mcp endpoint via the SSRF sandbox",
     "  preview [create|list|revoke]  Create, list, or revoke draft preview links for testers",
@@ -643,11 +654,71 @@ export async function runCli(
 
       case "train": {
         const feedback = parsed.positionals.join(" ").trim();
+        const saveProposal = stringFlag(parsed.flags, "save-proposal");
+        const inspectProposal = stringFlag(parsed.flags, "inspect-proposal");
+        const applyProposal = stringFlag(parsed.flags, "apply-proposal");
+        const reviewedSha256 = stringFlag(parsed.flags, "reviewed-sha256");
+        if (
+          [saveProposal, inspectProposal, applyProposal].filter(Boolean).length > 1 ||
+          ((inspectProposal || applyProposal) &&
+            (feedback || boolFlag(parsed.flags, "apply") || stringFlag(parsed.flags, "slug"))) ||
+          (saveProposal && boolFlag(parsed.flags, "apply")) ||
+          (reviewedSha256 && !applyProposal)
+        ) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            "Use one proposal operation at a time; proposal review and application do not accept feedback or --apply.",
+          );
+        }
+        if (inspectProposal) {
+          const proposal = inspectTrainProposal(inspectProposal);
+          if (parsed.json) writeJson({ ok: true, command, ...proposal });
+          else io.stdout(`${JSON.stringify(proposal, null, 2)}\n`);
+          return EXIT_CODES.OK;
+        }
+        if (applyProposal) {
+          if (!reviewedSha256)
+            throw new CliError(
+              EXIT_CODES.USAGE_ERROR,
+              "--apply-proposal requires --reviewed-sha256 from inspection.",
+            );
+          const result = applyTrainProposal({
+            dir: stringFlag(parsed.flags, "dir"),
+            proposalPath: applyProposal,
+            reviewedSha256,
+          });
+          if (parsed.json) writeJson({ ok: true, command, ...result });
+          else
+            io.stdout(
+              `Applied locally: ${result.filesModified.join(", ")}\nPublish and review separately to update the live specialist.\n`,
+            );
+          return EXIT_CODES.OK;
+        }
         if (!feedback) {
           throw new CliError(
             EXIT_CODES.USAGE_ERROR,
             'Usage: agenticos train "<feedback>" [--dir <path>] [--apply]',
           );
+        }
+        if (saveProposal) {
+          const result = await saveTrainProposal({
+            feedback,
+            dir: stringFlag(parsed.flags, "dir"),
+            slug: stringFlag(parsed.flags, "slug"),
+            proposalPath: saveProposal,
+            apiUrl: stringFlag(parsed.flags, "api-url"),
+            apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
+            configDir,
+            profile,
+            env,
+            fetchImpl,
+          });
+          if (parsed.json) writeJson({ ok: true, command, ...result });
+          else
+            io.stdout(
+              `Saved proposal to ${result.proposalPath}. Inspect with agenticos train --inspect-proposal ${result.proposalPath}\n`,
+            );
+          return EXIT_CODES.OK;
         }
         const result = await trainCommand({
           feedback,
@@ -686,7 +757,10 @@ export async function runCli(
                     `Applied to local files: ${result.filesModified.join(", ")}`,
                     `Draft chat: ${result.previewUrl}`,
                   ]
-                : ["", "Re-run with --apply to write these changes to local files."]),
+                : [
+                    "",
+                    "Use --save-proposal to review and apply the exact knowledge/skill patch, or --apply to run training again and apply its new response.",
+                  ]),
               "",
             ].join("\n"),
           );
