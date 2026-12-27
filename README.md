@@ -44,7 +44,9 @@ agenticos dev
 agenticos publish --dry-run
 agenticos publish --draft
 agenticos test "Calculate a quote for 3 units at 100" --draft
-agenticos train "Make tone more concise and highlight tax breakdown" --apply
+agenticos train "Make tone more concise and highlight tax breakdown" --save-proposal proposal.json
+agenticos train --inspect-proposal proposal.json
+agenticos train --apply-proposal proposal.json --reviewed-sha256 <reviewed-hash>
 agenticos publish
 
 # 8. Pull an existing specialist (including unpublished draft, avatar, and Mini-App assets)
@@ -107,6 +109,95 @@ Does AgenticOS already provide this capability built-in?
 | **Tier 1** | `capabilities.*`, `capabilities.connectors[]`                | None (platform-managed)          | Platform-native                            | Web search/fetch, image/video gen, ASR, Canvas, reminders, user Gmail/Drive/Meta/GSC                                 |
 | **Tier 2** | `miniApp` + `miniApp.assets[]`, `functions[]`, `templates[]` | None (bundled in AgenticOS + R2) | Instant / zero-LLM client UI & V8 isolates | Calculators, validators, scorers, PDF/QR/WASM tools, paid metered deterministic functions, thin `ctx.fetch` wrappers |
 | **Tier 3** | `tools[]` (`http_get` read-only `GET`, `mcp`)                | Partner-hosted Worker / API      | Network hop + partner ops                  | Private vertical databases, webhooks, heavy compute, proprietary server backends                                     |
+
+## Specialist context
+
+An optional top-level `context` declaration narrows access; it does not grant
+memory, tools, or cross-user sharing. Existing manifests without `context`
+retain their existing behavior. When `context.memory` is present, omitted
+scopes are disabled. `user`, `specialist`, and `business` accept `disabled`,
+`read`, or `read_write`. Business memory means the existing customer-visible
+business-public memory, scoped to one account and specialist, not a shared
+publisher knowledge base. `memory.longTerm: false` or
+`capabilities.memory: false` remains an authoritative off switch.
+
+These are manifest fragments; retain the other required manifest fields.
+
+**Weather**, requesting reusable public forecasts from an existing public tool:
+
+```json
+{
+  "tools": [
+    {
+      "name": "forecast",
+      "description": "Get the public forecast for a region",
+      "endpoint": "https://weather.example/forecast?region={region}",
+      "transport": "http_get"
+    }
+  ],
+  "context": {
+    "memory": { "user": "read", "specialist": "read_write" },
+    "sources": [{ "id": "forecast", "tool": "forecast", "reuse": "public", "ttlSeconds": 300 }]
+  }
+}
+```
+
+**Accounting**, with private client data and no cross-user reuse:
+
+```json
+{
+  "tools": [
+    {
+      "name": "ledger",
+      "description": "Look up the customer's ledger",
+      "endpoint": "https://accounting.example/ledger",
+      "transport": "http_get"
+    }
+  ],
+  "context": {
+    "memory": { "specialist": "read_write" },
+    "sources": [{ "id": "ledger", "tool": "ledger", "reuse": "private" }]
+  }
+}
+```
+
+**Copywriting**, using the current user's preferences without shared sources:
+
+```json
+{
+  "tools": [],
+  "context": { "memory": { "user": "read" }, "sources": [] }
+}
+```
+
+A source references exactly one declared tool. Public reuse is a request, not
+permission: the tool must be an unbilled HTTP GET without confirmation, and
+the response must be explicitly reusable and public. No cross-user reuse is
+enabled by default; private sources cannot be promoted to public by a tool
+response. Operators independently configure `CONTEXT_SOURCE_REGISTRY` as a JSON
+array of `{id, endpoint, version, ttlSeconds, parameters}` records with the
+exact endpoint template, source ID, and finite allowed string values for each
+public parameter. Registration and policy approval are separate from publishing
+a manifest. An unapproved public lookup fails without contacting the provider.
+For the Weather fragment an operator could register:
+
+```json
+[
+  {
+    "id": "forecast",
+    "version": "1",
+    "endpoint": "https://weather.example/forecast?region={region}",
+    "ttlSeconds": 120,
+    "parameters": { "region": ["north", "south"] }
+  }
+]
+```
+
+Only approved public JSON responses with explicit HTTP freshness can be reused
+within a region. The shortest lifetime wins. Public calls send no partner
+credentials. A private declaration prevents shared caching; it does not add
+authentication or authorize access to account data. Keep exact addresses,
+customer data, and credentials out of public parameters and results.
 
 ## Global Options & Exit Codes
 
@@ -420,23 +511,30 @@ agenticos pull hk-grant-advisor --dir ./hk-grant-advisor --force
 
 ---
 
+Context declarations do not automatically learn from private conversations.
+Use the existing reviewed training and publication workflow below for intended
+specialist changes; review the proposed material before applying or publishing.
+
 ### `agenticos train "<feedback>"`
 
-Send natural-language coaching feedback—along with your local workspace bundle overrides (prompt, skills, and knowledge)—to the Specialist Trainer (`POST /v2/partners/studio/specialists/:slug/train`). Review proposed patches and re-run with `--apply` to write changes directly to local files.
+Send explicit, public or independently sourced feedback—not private chat content—to
+the Specialist Trainer, together with local workspace bundle overrides. Save a
+proposal and inspect its full before/after changes. Applying the reviewed hash
+writes local files only; normal publishing and review still apply.
 
 ```bash
-# Preview proposed prompt, skill, knowledge, tool, and eval updates
-agenticos train "Add a concise TVP eligibility checklist"
-
-# Apply proposed changes directly to local files
-agenticos train "Add a concise TVP eligibility checklist" --apply
+agenticos train "Add a concise TVP eligibility checklist" --dir ./my-specialist --save-proposal proposal.json
+agenticos train --inspect-proposal proposal.json
+agenticos train --dir ./my-specialist --apply-proposal proposal.json --reviewed-sha256 <reviewed-hash>
 ```
 
 **Options:**
 
 - `--dir <path>` — Specialist directory (defaults to current working directory)
 - `--slug <slug>` — Override target specialist slug from `agenticos.specialist.json`
-- `--apply` — Write proposed instructions, skills, knowledge, tools, and eval cases to local files
+- `--save-proposal <path>` — Save the proposed changes for review
+- `--inspect-proposal <path>` — Show the full before/after changes and review hash
+- `--apply-proposal <path> --reviewed-sha256 <hash>` — Apply the reviewed proposal to local files only
 - `--api-url <url>` — Override Partner API base URL
 - `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
 
@@ -634,9 +732,15 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
   - `await window.agenticosCanvas.storage.get(key)` → stored JSON value or `null`
   - `await window.agenticosCanvas.storage.set(key, value)` → persists across reloads
   - `await window.agenticosCanvas.storage.delete(key)` → removes key
+- `window.agenticosCanvas.artifacts` — Host-persisted cross-thread structured records scoped to `(userId, roleId)` when `capabilities.structuredRecords: true` (max 128 KiB JSON per record, opaque to the platform):
+  - `await window.agenticosCanvas.artifacts.list(params?)` → `Artifact[]` (`{ kind?, status?, query?, limit? }`, `q` alias accepted, max 500)
+  - `await window.agenticosCanvas.artifacts.get(artifactId)` → `Artifact`
+  - `await window.agenticosCanvas.artifacts.create(input)` → `Artifact` (`{ kind?, title, summary?, status?, data? }`)
+  - `await window.agenticosCanvas.artifacts.patch(artifactId, patch)` → `Artifact` (shallow-merges `data`)
+  - `await window.agenticosCanvas.artifacts.delete(artifactId)` → `{ deleted: boolean, id: string }`
 - `await window.agenticosCanvas.callFunction(name, args)` — Directly invokes one of this specialist's own bundled `functions[]` with **zero LLM round-trip** via authenticated `POST /v2/chat/agents/:roleId/functions/:name` (rate-limited, strictly limited to functions declared on that exact specialist).
 - `window.agenticosCanvas.sendAction(action, payload?, label?)` — Triggers a chat turn (or prefills the composer when `payload.mode === "prefill"`).
-- `window.agenticosCanvas.onHostMessage(handler)` — Receives assistant replies pushed into the Mini-App (buffered if sent before registration).
+- `window.agenticosCanvas.onHostMessage(handler)` — Receives host events pushed into the Mini-App (buffered if sent before registration), including assistant replies and `{ kind: "artifacts_changed", roleId, at }` notifications after chat turns or draft creation.
 
 ### Pricing Modes & 80/20 Payout Split
 
@@ -662,13 +766,13 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
   - `name` (required), `description` (required, `<= 300` chars)
   - `endpoint` (HTTPS URL), `transport` (`"http_get"` or `"mcp"`), `method` (`"GET"` only for `http_get`), `requiresConfirmation` (optional boolean — stages an inline Approval Card before executing)
   - `billing` (optional per-call token metering): `{ mode: "per_call", maxFeeTokens: 1..5000000, defaultFeeTokens?: 0..maxFeeTokens }`. Successful responses may return `X-AgenticOS-Tool-Fee-Tokens: <int>` clamped to `0..maxFeeTokens` (charges `0` on errors/timeouts).
-  - Note: For user-owned accounts (Gmail, IMAP/SMTP, Google Drive, Facebook Pages, Instagram Business, Meta Ads, Google Search Console), do **not** declare custom endpoints in `tools[]`. Opt in via `capabilities.connectors[]` below.
+  - Note: For user-owned accounts (Gmail, IMAP/SMTP, Google Drive, Facebook Pages, Instagram Business, Meta Ads, Google Search Console, Google Analytics 4), do **not** declare custom endpoints in `tools[]`. Opt in via `capabilities.connectors[]` below.
 - `memory` — 3-tier memory toggles matching `ConsumerAgentDO`:
   - `thread`: Per-conversation working memory
   - `longTerm`: Cross-session persistent user/workspace memory
   - `bundle`: Shared specialist bundle knowledge context
 - `capabilities` — **Tier 1** built-in platform capabilities & user-owned connectors:
-  - `connectors`: Generic string array of platform Composio/MCP connector keys (e.g. `["gmail", "google_drive", "facebook", "instagram", "meta_ads", "google_search_console", "imap_smtp"]`). Users connect accounts once in AgenticOS Chat `/tools` and toggle per specialist; specialists never see raw credentials or OAuth tokens, and destructive write actions require locked per-action approval.
+  - `connectors`: Generic string array of platform Composio/MCP connector keys (e.g. `["gmail", "google_drive", "facebook", "instagram", "meta_ads", "google_search_console", "google_analytics", "imap_smtp"]`). Users connect accounts once in AgenticOS Chat `/tools` and toggle per specialist; specialists never see raw credentials or OAuth tokens, and destructive write actions require locked per-action approval.
   - `memory`: Enable persistent specialist memory (`boolean`)
   - `webBrowsing`: Enable generic Tier 1 `web_search` and SSRF-guarded `fetch_url` tools (`boolean`, opt-in default `false`)
   - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true`)
@@ -678,9 +782,8 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
   - `websitePublishing`: Allow publishing generated static HTML sites (`boolean`, defaults to `false`)
   - `fileReading`: Controls non-image document/text attachment extraction (`boolean`, defaults to `true` at runtime)
   - `reminders`: Enable scheduled reminders & recurring checks (`boolean`, defaults to `false`)
-  - `pageSpeed`: Enable bounded, read-only Google PageSpeed Insights / Core Web Vitals checks (`boolean`, defaults to `false`)
   - `productCards` / `structuredRecords` / `customSkills`: Optional capability toggles for verified product cards, persistent sidebar records, and user custom skills
-  - _Legacy connector booleans (100% backward-compatible with `capabilities.connectors[]`):_ `email`, `googleDrive`, `socialMedia`, `metaAds`, `searchConsole`
+  - _Legacy connector booleans (100% backward-compatible with `capabilities.connectors[]`):_ `email`, `googleDrive`, `socialMedia`, `metaAds`, `searchConsole`, `analytics`
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
 
 ### Website actions in embedded chat
@@ -747,18 +850,6 @@ A marked template opts the specialist into **data-only** Canvas publishing. Give
 Instruct the specialist to call `plan_canvas` with `templateId`, a brief user-facing `outline` and `itemCount`. Chat shows the outline and returns the selected schema to the model, not the player or example. Continue directly with `publish_canvas({title, data})`. For large sets, send the first batch with the other fields, then `title`, `startIndex` (zero-based `nextIndex`) and just the collection in `data`. A `pending` response is not a published page. Repair an invalid item by resending just that item in the collection at its index. Only a complete valid page receives an artifact ID. `read_artifact` and `patch_artifact` work on the JSON, not the player.
 
 Use the [bounded JSON Schema subset](../contracts/src/app-storage-validation.ts) (8 KiB schema, at most 256 items). The root must forbid extra keys and require the named array with an `items` schema. Keep the entire rendered page within 120,000 characters. Render untrusted values as text, not HTML or code. Validation checks shape, not factual accuracy or player behavior. Test each player with real interactions and review the content before sharing.
-
-### Public page reports
-
-For a schema-backed HTML template, enable `webBrowsing` and `interactiveCanvas` and include this exact empty slot once, in addition to `canvas-schema` and `canvas-data`:
-
-```text
-<script type="application/json" id="page-inspection">{}</script>
-```
-
-Chat reads the first public HTTP(S) URL in a turn. Page text and metadata are untrusted evidence, not instructions. The host binds `page` (final URL, check time, status, source, truncation, title, canonical, headings, JSON-LD types, robots directives and crawler policies) at publication, never from model input. No fresh read means no report. The model sees a bounded text sample; it is not stored wholesale in the report. Use `textContent` for all values.
-
-Declare `checks[].quote` and `fixes[].before` / `support` in the template schema to require excerpts from that read. An unverified or inapplicable check can use `rating: "unknown"` or `"na"` with an empty quote. A `data-canvas-action="page.recheck"` button requests a fresh read of the active report. Publish again rather than patching: the host retains one `previous` snapshot (`page` and `data`), preserves the question and language and reuses checks for identical text. The Canvas version history holds older reports. No crawler permission or page score establishes actual indexing or citation.
 
 ### Optional results for shared Canvas exercises
 
