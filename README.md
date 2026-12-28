@@ -808,6 +808,34 @@ The model can call `propose_host_action` with `{ name, arguments }` only in widg
 
 The **site**, not the model, must authorize the operation. Resolve IDs locally and never execute code or navigate to arbitrary URLs from arguments. For changes, require `requiresConfirmation: true` in the handler, show the proposed change in a native site dialog, then revalidate before submitting. The widget minimizes for this dialog and reopens on resolution unless `minimize: true` is returned. Use server-side idempotency for operations that must survive retries.
 
+### Choosing a Chat surface
+
+Chat provides the conversation, composer, panel controls and approval prompts. Customize the work inside that frame. Choose the smallest surface that fits the task:
+
+- **Conversation:** answer in text, use an action card for structured input or show a compact diagram inline. Link to a larger result instead of repeating it in every reply.
+- **Canvas document:** use a [data-driven template](#data-driven-canvas-templates) for a report, deck or content calendar. Open long documents in the panel. Update the current document when the user asks for a revision.
+- **Mini-App:** bundle an editor in `miniApp` when users need a reusable tool, such as a PDF editor. Keep its tabs and project picker inside the app. Set `autoOpen` only when the editor is the natural starting point. The same specialist can also produce Canvas documents.
+
+For example, run `agenticos init report-studio --template canvas-report` and merge these fields into the generated `agenticos.specialist.json`:
+
+```json
+{
+  "templates": ["templates/report.html"],
+  "capabilities": { "interactiveCanvas": true },
+  "canvas": {
+    "defaultDisplay": "panel",
+    "inlineMaxHeightPx": 420,
+    "theme": "editorial"
+  }
+}
+```
+
+`canvas.defaultDisplay` accepts `panel`, `inline` or `auto`. `inlineMaxHeightPx` controls the inline preview, not the panel (220–520 pixels). Choose `editorial` or `custom` for `theme`. Optional `canvas.tokens` entries `accent`, `paper` and `ink` use `#RRGGBB` colors.
+
+Keep actions such as **Copy caption** or **Download CSV** beside the content. Do not duplicate Chat's version picker, share menu or composer. A connector makes a tool available; it does not add a permanent workspace tab or authorize an action. Use the sandbox bridge and leave approval and confirmation to the host.
+
+Run `agenticos validate` in the project directory, then use `agenticos dev` to try the content at narrow and wide widths. In Chat, check that users can close and reopen the work and recover from a disconnected account without losing their draft.
+
 ### Data-driven Canvas templates
 
 For repeatable pages such as drills, reports or decks, put a complete HTML player in `templates/` and list it in the manifest. Enable `interactiveCanvas`. Include these two exact tags once, with a valid example so the file works in a browser:
