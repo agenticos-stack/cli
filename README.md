@@ -529,6 +529,12 @@ Guests can try only this saved specialist. Bundled knowledge and functions
 are available, but not external tools, credentials, account memory or other
 conversations. Saving a changed draft invalidates its guest links.
 
+**Guest chat history.** Each guest has a private conversation. If the page
+reloads or the connection drops, the guest can resume in the same browser tab.
+Revoking the link blocks access immediately for everyone using it. It does
+not erase their conversations immediately. Chat schedules those conversations
+for deletion when the link expires.
+
 | Guest creation option | Default | Allowed |
 | --- | ---: | --- |
 | `--expires` | 7d | 1h–168h |
