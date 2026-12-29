@@ -61,4 +61,41 @@ describe("specialist context manifest", () => {
       }).success,
     ).toBe(true);
   });
+
+  it("validates declarative WhatsApp inbox capabilities and rejects self-granted operator flags", () => {
+    expect(
+      specialistManifestSchema.safeParse({
+        ...manifest,
+        capabilities: {
+          whatsappInbox: true,
+          whatsappInboxMode: "draft_only",
+          whatsappEnquiries: true,
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      specialistManifestSchema.safeParse({
+        ...manifest,
+        capabilities: {
+          whatsappInbox: true,
+          whatsappInboxMode: "full",
+          whatsappEnquiries: false,
+        },
+      }).success,
+    ).toBe(true);
+
+    for (const capabilities of [
+      { whatsappInboxMode: "draft_only" },
+      { whatsappInbox: false, whatsappInboxMode: "draft_only" },
+      { whatsappEnquiries: true },
+      { whatsappInbox: false, whatsappEnquiries: true },
+      { whatsappInbox: true, whatsappInboxMode: "auto" },
+      { whatsappInbox: true, whatsappTrialEligible: true },
+      { whatsappInbox: true, whatsappBookingCard: true },
+      { whatsappInbox: true, linkedWhatsappTrialEligible: true },
+      { whatsappInbox: true, whatsappBookingCardEnabled: true },
+    ]) {
+      expect(specialistManifestSchema.safeParse({ ...manifest, capabilities }).success).toBe(false);
+    }
+  });
 });

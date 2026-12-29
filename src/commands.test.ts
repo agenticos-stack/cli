@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { isDirectCliEntry } from "./bin.js";
-import { EXIT_CODES, runCli } from "./cli.js";
+import { EXIT_CODES, cliHelpText, runCli } from "./cli.js";
 import { readCredentials, resolveCredentialsPath } from "./config.js";
 import { avatarCommand } from "./commands/avatar.js";
 import { earningsCommand } from "./commands/earnings.js";
@@ -6279,5 +6279,290 @@ describe("previewCommand and CLI preview subcommands", () => {
     const goodAvatarVal = validateCommand({ dir: avatarDir });
     expect(goodAvatarVal.valid).toBe(true);
     expect(goodAvatarVal.warnings.some((w) => w.includes("Avatar"))).toBe(false);
+  });
+
+  it("scaffolds --template app-storage with valid SpecialistDataDO storage, bundled functions, and clean Option A Mini-App", async () => {
+    expect(INIT_TEMPLATES).toContain("app-storage");
+    expect(cliHelpText()).toContain("app-storage");
+
+    const dir = makeTempDir("aos-init-app-storage-");
+    // Deliberately use a slug > 32 chars (with a hyphen boundary at index 32) to verify descriptor.app truncation.
+    const longSlug = "my-relational-specialist-tracker-exceeding-thirty-two-chars";
+    const initRes = initCommand({
+      slug: longSlug,
+      name: "Relational Tracker",
+      targetDir: dir,
+      template: "app-storage",
+    });
+
+    expect(initRes.manifest.tools).toEqual([]);
+    expect(initRes.manifest.capabilities?.appStorage).toBe(true);
+    expect(initRes.manifest.capabilities?.codeMode).toBe(true);
+    expect(initRes.manifest.storage).toEqual({ descriptor: "storage/descriptor.json" });
+    expect(initRes.manifest.miniApp?.entry).toBe("app/index.html");
+    expect(initRes.manifest.functions?.map((fn) => fn.name)).toEqual(["log_item", "summary_stats"]);
+    expect(initRes.manifest.functions?.find((fn) => fn.name === "summary_stats")?.readOnly).toBe(
+      true,
+    );
+
+    expect(initRes.filesCreated).toEqual(
+      expect.arrayContaining([
+        "storage/0001-init.json",
+        "storage/descriptor.json",
+        "functions/log-item.js",
+        "functions/summary-stats.js",
+        "app/index.html",
+        "AGENTS.md",
+        "evals/smoke.json",
+      ]),
+    );
+
+    const migrationText = readFileSync(join(dir, "storage/0001-init.json"), "utf8");
+    const descriptor = JSON.parse(readFileSync(join(dir, "storage/descriptor.json"), "utf8")) as {
+      app: string;
+      migrations: Array<{ sha256: string }>;
+    };
+    expect(descriptor.app.length).toBeLessThanOrEqual(32);
+    expect(descriptor.app).toMatch(/^[a-z0-9][a-z0-9-]{0,31}$/);
+    expect(descriptor.app.endsWith("-")).toBe(false);
+    expect(descriptor.migrations[0]?.sha256).toBe(computeStorageSha256(migrationText));
+
+    const val = validateCommand({ dir });
+    expect(val.valid).toBe(true);
+    expect(val.errors).toEqual([]);
+    expect(val.findings).toEqual([]);
+    expect(val.filesChecked).toEqual(
+      expect.arrayContaining([
+        "storage/descriptor.json",
+        "storage/0001-init.json",
+        "functions/log-item.js",
+        "functions/summary-stats.js",
+        "app/index.html",
+      ]),
+    );
+    // Only the standard informational appStorage warning should appear (zero sandbox HTML or tool warnings).
+    expect(val.warnings).toHaveLength(1);
+    expect(val.warnings[0]).toContain("appStorage enabled");
+
+    const appHtml = readFileSync(join(dir, "app/index.html"), "utf8");
+    expect(appHtml).toContain("var(--color-paper, #fafafa)");
+    expect(appHtml).toContain("var(--color-panel, #ffffff)");
+    expect(appHtml).toContain("var(--color-ink, #18181b)");
+    expect(appHtml).toContain("var(--color-line, #e7e7ea)");
+    expect(appHtml).toContain("var(--color-act, #f5b544)");
+    expect(appHtml).not.toMatch(/#f8f8f5|#f6f6f3|#faf8f5|#f7f6f3/i);
+    expect(appHtml).toContain("window.agenticosCanvas");
+    expect(appHtml).toContain("bridge.db.query");
+    expect(appHtml).toContain("bridge.db.aggregate");
+    expect(appHtml).toContain("bridge.db.create");
+    expect(appHtml).toContain("bridge.db.delete");
+    expect(appHtml).toContain("rec.values");
+    expect(appHtml).toContain("bridge.storage");
+    expect(appHtml).not.toMatch(/\blocalStorage\b|\bsessionStorage\b|\.innerHTML\s*=/);
+
+    const logItemFn = readFileSync(join(dir, "functions/log-item.js"), "utf8");
+    const summaryStatsFn = readFileSync(join(dir, "functions/summary-stats.js"), "utf8");
+    expect(logItemFn).toContain("ctx.db.create");
+    expect(logItemFn).toContain("created.record.values");
+    expect(summaryStatsFn).toContain("ctx.db.aggregate");
+
+    const evalRes = await evalCommand({ dir });
+    expect(evalRes.passed).toBe(true);
+  });
+
+  it("validates capabilities.asyncMediaRender and declarative renderGateway rules cleanly", () => {
+    const dir = makeTempDir("aos-render-gateway-");
+    initCommand({ slug: "async-render-spec", targetDir: dir, template: "mini-app" });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+
+    // 1. capabilities.asyncMediaRender: true without renderGateway fails manifest schema.
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ ...baseManifest, capabilities: { asyncMediaRender: true } }, null, 2),
+      "utf8",
+    );
+    expect(() => validateCommand({ dir })).toThrow(/renderGateway/);
+
+    // 2. capabilities.asyncMediaRender: false with renderGateway fails manifest schema.
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          capabilities: { asyncMediaRender: false },
+          renderGateway: {
+            protocol: "async-order-v1",
+            baseUrl: "https://render.example.com",
+            secretName: "RENDER_SERVICE",
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    expect(() => validateCommand({ dir })).toThrow(/asyncMediaRender/);
+
+    // 3. HTTP, private host, disallowed MIME, and oversized outputs fail validateCommand.
+    for (const badGateway of [
+      {
+        protocol: "async-order-v1",
+        baseUrl: "http://render.example.com",
+        secretName: "RENDER_SERVICE",
+      },
+      {
+        protocol: "async-order-v1",
+        baseUrl: "https://127.0.0.1",
+        secretName: "RENDER_SERVICE",
+      },
+      {
+        protocol: "async-order-v1",
+        baseUrl: "https://render.example.com/v1",
+        secretName: "RENDER_SERVICE",
+      },
+      {
+        protocol: "async-order-v1",
+        baseUrl: "https://render.example.com",
+        secretName: "RENDER_SERVICE",
+        allowedOutputs: { page: { mime: "text/html", maxBytes: 1024 } },
+      },
+      {
+        protocol: "async-order-v1",
+        baseUrl: "https://render.example.com",
+        secretName: "RENDER_SERVICE",
+        allowedOutputs: { doc: { mime: "application/pdf", maxBytes: 10 * 1024 * 1024 } },
+      },
+    ]) {
+      writeFileSync(
+        manifestPath,
+        JSON.stringify(
+          {
+            ...baseManifest,
+            capabilities: { asyncMediaRender: true },
+            renderGateway: badGateway,
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      const res = validateCommand({ dir });
+      expect(res.valid).toBe(false);
+    }
+
+    // 4. Valid declarative async-order-v1 manifest passes validateCommand cleanly.
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          capabilities: { asyncMediaRender: true },
+          renderGateway: {
+            protocol: "async-order-v1",
+            baseUrl: "https://render.example.com",
+            secretName: "RENDER_SERVICE",
+            allowedOutputs: {
+              video: { mime: "video/mp4", maxBytes: 48 * 1024 * 1024 },
+              report: { mime: "application/pdf", maxBytes: 4 * 1024 * 1024 },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const okRes = validateCommand({ dir });
+    expect(okRes.valid).toBe(true);
+    expect(okRes.errors).toEqual([]);
+  });
+
+  it("validates capabilities.qrScanner and top-level mcpBridge rules and exposes dev-console stubs", () => {
+    const dir = makeTempDir("aos-mcp-qr-bridge-");
+    initCommand({ slug: "loyalty-counter-spec", targetDir: dir, template: "mini-app" });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+
+    // 1. Invalid connectorKey, empty allowedTools, duplicate allowedTools, or out-of-range maxCallsPerMinute fail schema.
+    for (const badBridge of [
+      { connectorKey: "INVALID KEY", allowedTools: ["lookup"] },
+      { connectorKey: "loyalty-pos", allowedTools: [] },
+      { connectorKey: "loyalty-pos", allowedTools: ["lookup", "lookup"] },
+      { connectorKey: "loyalty-pos", allowedTools: ["lookup"], maxCallsPerMinute: 121 },
+    ]) {
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({ ...baseManifest, mcpBridge: badBridge }, null, 2),
+        "utf8",
+      );
+      expect(() => validateCommand({ dir })).toThrow();
+    }
+
+    // 2. Valid mcpBridge (defaulting uiOnly: true) + capabilities.qrScanner passes cleanly.
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          capabilities: { qrScanner: true },
+          mcpBridge: {
+            connectorKey: "loyalty-pos",
+            allowedTools: ["execute_tool", "request_action"],
+            maxCallsPerMinute: 45,
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const okRes = validateCommand({ dir });
+    expect(okRes.valid).toBe(true);
+    expect(okRes.errors).toEqual([]);
+    expect(okRes.manifest?.capabilities?.qrScanner).toBe(true);
+    expect(okRes.manifest?.mcpBridge).toEqual({
+      connectorKey: "loyalty-pos",
+      uiOnly: true,
+      allowedTools: ["execute_tool", "request_action"],
+      maxCallsPerMinute: 45,
+    });
+
+    // 3. uiOnly: false emits an isolation warning while remaining valid.
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          capabilities: { qrScanner: true },
+          mcpBridge: {
+            connectorKey: "loyalty-pos",
+            uiOnly: false,
+            allowedTools: ["execute_tool"],
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const sharedRes = validateCommand({ dir });
+    expect(sharedRes.valid).toBe(true);
+    expect(sharedRes.warnings.some((w) => w.includes("mcpBridge.uiOnly is false"))).toBe(true);
+
+    // 4. Dev console HTML includes window.agenticosCanvas.mcp and window.agenticosCanvas.scanQr stubs.
+    const devHtml = buildDevConsoleHtml({
+      slug: "loyalty-counter-spec",
+      roleId: "loyalty-counter-spec",
+      name: "Loyalty Counter",
+      mode: "offline",
+      miniApp: { title: "Counter", entry: "app/index.html" },
+    });
+    expect(devHtml).toContain("agenticos:canvas-mcp");
+    expect(devHtml).toContain("agenticos:canvas-mcp-result");
+    expect(devHtml).toContain("agenticos:canvas-qr");
+    expect(devHtml).toContain("agenticos:canvas-qr-result");
+    expect(devHtml).toContain("mcp:mcpApi");
+    expect(devHtml).toContain("scanQr:scanQr");
   });
 });

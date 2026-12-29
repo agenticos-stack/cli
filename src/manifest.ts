@@ -415,7 +415,12 @@ export const specialistCapabilitiesSchema = z.strictObject({
   productCards: z.boolean().optional(),
   structuredRecords: z.boolean().optional(),
   appStorage: z.boolean().optional(),
+  asyncMediaRender: z.boolean().optional(),
+  qrScanner: z.boolean().optional(),
   videoEditor: z.boolean().optional(),
+  whatsappInbox: z.boolean().optional(),
+  whatsappInboxMode: z.enum(["full", "draft_only"]).optional(),
+  whatsappEnquiries: z.boolean().optional(),
   customSkills: z.boolean().optional(),
   connectors: z
     .array(
@@ -433,6 +438,57 @@ export const specialistCapabilitiesSchema = z.strictObject({
     .optional(),
 });
 export type SpecialistCapabilities = z.infer<typeof specialistCapabilitiesSchema>;
+
+/** Declarative async partner-order / binary-artifact render gateway output rule. */
+export const specialistRenderGatewayOutputRuleSchema = z.strictObject({
+  mime: z.string().trim().min(3).max(80),
+  maxBytes: z.number().int().positive().max(50_331_648),
+});
+export type SpecialistRenderGatewayOutputRule = z.infer<
+  typeof specialistRenderGatewayOutputRuleSchema
+>;
+
+/** Declarative async partner-order / binary-artifact render gateway declaration. */
+export const specialistRenderGatewaySchema = z.strictObject({
+  protocol: z.enum(["async-order-v1", "presenter-v1"]),
+  baseUrl: z.string().trim().url().max(300),
+  secretName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(
+      /^[A-Z][A-Z0-9_]{0,63}$/,
+      "secretName must match /^[A-Z][A-Z0-9_]{0,63}$/ (e.g. RENDER_SERVICE)",
+    ),
+  allowedOutputs: z
+    .record(z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/), specialistRenderGatewayOutputRuleSchema)
+    .optional(),
+});
+export type SpecialistRenderGateway = z.infer<typeof specialistRenderGatewaySchema>;
+
+/** Declarative host-mediated UI-only User-OAuth MCP Mini-App bridge declaration. */
+export const specialistMcpBridgeSchema = z.strictObject({
+  connectorKey: z
+    .string()
+    .trim()
+    .regex(
+      /^[a-z][a-z0-9_-]{0,63}$/,
+      "connectorKey must be lowercase alphanumeric with '-' or '_'",
+    ),
+  uiOnly: z.boolean().default(true),
+  allowedTools: z
+    .array(
+      z
+        .string()
+        .trim()
+        .regex(/^[a-zA-Z0-9._:-]{1,80}$/, "Invalid MCP tool name"),
+    )
+    .min(1)
+    .max(16),
+  maxCallsPerMinute: z.number().int().min(1).max(120).optional(),
+});
+export type SpecialistMcpBridge = z.infer<typeof specialistMcpBridgeSchema>;
 
 const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Expected #RRGGBB hex color");
 
@@ -729,6 +785,8 @@ export const specialistManifestSchema = z
     functions: z.array(specialistFunctionSchema).max(8).optional(),
     miniApp: specialistMiniAppSchema.optional(),
     storage: specialistStorageManifestSchema.optional(),
+    renderGateway: specialistRenderGatewaySchema.optional(),
+    mcpBridge: specialistMcpBridgeSchema.optional(),
     hostActions: hostActions.optional(),
     preferredModel: z.string().trim().min(1).max(160).optional(),
     modelMode: z.enum(["default", "pinned"]).optional(),
@@ -828,6 +886,56 @@ export const specialistManifestSchema = z
         path: ["capabilities", "appStorage"],
         message: "storage cannot be declared when capabilities.appStorage is explicitly false",
       });
+    }
+    if (manifest.capabilities?.asyncMediaRender === true && manifest.renderGateway === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["renderGateway"],
+        message:
+          'capabilities.asyncMediaRender requires a "renderGateway" declaration (protocol, baseUrl, secretName)',
+      });
+    }
+    if (manifest.capabilities?.asyncMediaRender === false && manifest.renderGateway !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["capabilities", "asyncMediaRender"],
+        message:
+          "renderGateway cannot be declared when capabilities.asyncMediaRender is explicitly false",
+      });
+    }
+    if (
+      manifest.capabilities?.whatsappInboxMode !== undefined &&
+      manifest.capabilities?.whatsappInbox !== true
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["capabilities", "whatsappInboxMode"],
+        message: "capabilities.whatsappInboxMode requires capabilities.whatsappInbox: true",
+      });
+    }
+    if (
+      manifest.capabilities?.whatsappEnquiries === true &&
+      manifest.capabilities?.whatsappInbox !== true
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["capabilities", "whatsappEnquiries"],
+        message: "capabilities.whatsappEnquiries requires capabilities.whatsappInbox: true",
+      });
+    }
+    if (manifest.mcpBridge) {
+      const seenTools = new Set<string>();
+      for (let i = 0; i < manifest.mcpBridge.allowedTools.length; i += 1) {
+        const tool = manifest.mcpBridge.allowedTools[i]!;
+        if (seenTools.has(tool)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["mcpBridge", "allowedTools", i],
+            message: `Duplicate tool "${tool}" in mcpBridge.allowedTools`,
+          });
+        }
+        seenTools.add(tool);
+      }
     }
     const required = manifest.imageReview?.requiredSkill;
     if (required === undefined) return;

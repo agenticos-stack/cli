@@ -944,6 +944,8 @@ async function handleRequest(
           ? { functions: state.bundle.functions.map((f) => f.name) }
           : {}),
         appStorage: Boolean(state.bundle.manifest.capabilities?.appStorage && state.bundle.storage),
+        qrScanner: state.bundle.manifest.capabilities?.qrScanner === true,
+        ...(state.bundle.manifest.mcpBridge ? { mcpBridge: state.bundle.manifest.mcpBridge } : {}),
         ...(state.bundle.storage
           ? {
               storageSchema: buildDevStorageSchema(

@@ -224,6 +224,95 @@ function isPrivateOrInternalHost(hostname: string): boolean {
   return false;
 }
 
+const RENDER_GATEWAY_VIDEO_MAX_BYTES = 48 * 1024 * 1024;
+const RENDER_GATEWAY_OTHER_MAX_BYTES = 4 * 1024 * 1024;
+const RENDER_GATEWAY_MIME_CEILINGS: ReadonlyMap<string, number> = new Map([
+  ["video/mp4", RENDER_GATEWAY_VIDEO_MAX_BYTES],
+  ["video/webm", RENDER_GATEWAY_VIDEO_MAX_BYTES],
+  ["audio/mpeg", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["audio/mp4", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["audio/wav", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["audio/ogg", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["audio/webm", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["image/jpeg", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["image/png", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["image/webp", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["image/gif", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["application/pdf", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["application/json", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["application/x-subrip", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["text/plain", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["text/vtt", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["text/csv", RENDER_GATEWAY_OTHER_MAX_BYTES],
+  ["text/markdown", RENDER_GATEWAY_OTHER_MAX_BYTES],
+]);
+
+function validateRenderGateway(
+  manifest: SpecialistManifest,
+  errors: string[],
+  warnings: string[],
+  externalHosts: Set<string>,
+): void {
+  const gw = manifest.renderGateway;
+  if (!gw) return;
+
+  if (manifest.capabilities?.asyncMediaRender !== true) {
+    warnings.push(
+      'Manifest declares "renderGateway" without capabilities.asyncMediaRender: true; set capabilities.asyncMediaRender: true to enable the declarative async render gateway at runtime.',
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(gw.baseUrl);
+  } catch {
+    errors.push("renderGateway.baseUrl must be a valid https:// URL.");
+    return;
+  }
+  if (parsed.protocol !== "https:") {
+    errors.push(`renderGateway.baseUrl must use https:// (got ${parsed.protocol}).`);
+  } else if (
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    (parsed.pathname && parsed.pathname !== "/") ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    errors.push(
+      "renderGateway.baseUrl must be a bare https:// origin without port, path, query, or credentials.",
+    );
+  } else if (isPrivateOrInternalHost(parsed.hostname)) {
+    errors.push(
+      `renderGateway.baseUrl host "${parsed.hostname}" is private or internal and blocked by SSRF policy.`,
+    );
+  } else {
+    externalHosts.add(parsed.hostname.toLowerCase());
+  }
+
+  if (gw.allowedOutputs) {
+    const entries = Object.entries(gw.allowedOutputs);
+    if (entries.length === 0 || entries.length > 32) {
+      errors.push("renderGateway.allowedOutputs must declare between 1 and 32 outputs.");
+    }
+    for (const [key, rule] of entries) {
+      const mime = rule.mime.trim().toLowerCase();
+      const ceiling = RENDER_GATEWAY_MIME_CEILINGS.get(mime);
+      if (ceiling === undefined) {
+        errors.push(
+          `renderGateway.allowedOutputs.${key} uses disallowed MIME "${rule.mime}". Allowed: video (mp4/webm <= 48 MiB), audio/image/pdf/json/text (<= 4 MiB).`,
+        );
+        continue;
+      }
+      if (rule.maxBytes > ceiling) {
+        errors.push(
+          `renderGateway.allowedOutputs.${key} maxBytes (${rule.maxBytes}) exceeds the ${ceiling} byte ceiling for ${mime}.`,
+        );
+      }
+    }
+  }
+}
+
 function validateDeclaredToolEndpoints(manifest: SpecialistManifest, errors: string[]): void {
   for (const tool of manifest.tools) {
     if (typeof tool === "string") continue;
@@ -508,6 +597,24 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
         externalHosts.add(host);
       }
     }
+  }
+  validateRenderGateway(loaded.manifest, errors, warnings, externalHosts);
+  if (loaded.manifest.mcpBridge) {
+    if (!loaded.manifest.miniApp) {
+      warnings.push(
+        'Manifest declares "mcpBridge" without a bundled "miniApp"; add a miniApp to call window.agenticosCanvas.mcp.call() from the App Sidebar.',
+      );
+    }
+    if (loaded.manifest.mcpBridge.uiOnly === false) {
+      warnings.push(
+        `mcpBridge.uiOnly is false; tools from connector "${loaded.manifest.mcpBridge.connectorKey}" remain available to both the LLM and Mini-App. Set uiOnly: true to keep user-OAuth operations isolated from LLM turns.`,
+      );
+    }
+  }
+  if (loaded.manifest.capabilities?.qrScanner === true && !loaded.manifest.miniApp) {
+    warnings.push(
+      'capabilities.qrScanner is enabled without a bundled "miniApp"; window.agenticosCanvas.scanQr() is only available inside bundled Mini-Apps.',
+    );
   }
   if (externalHosts.size > 0) {
     warnings.push(

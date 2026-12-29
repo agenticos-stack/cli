@@ -50,12 +50,13 @@ Read the bundled reference sheets before modifying specialist manifests, bundled
 - \`skill://agenticos-specialist-dev/references/visual-standards.md\` — Option A cool-zinc tokens (\`/canvas-tokens.css\`), bilingual EN/\`zh-HK\` layout, \`360px\` narrow-panel responsiveness, and \`512x512\` raster avatar standards.
 
 ## Recommended Local & Cloud Loop
-1. \`agenticos validate\` — Verify manifest schema, sandbox HTML, SSRF rules, secrets, and avatar dimensions.
-2. \`agenticos fn test <name> --args '{}'\` — Run Tier 2 bundled functions in a local isolated VM (add \`--live\` for Cloudflare V8).
-3. \`agenticos dev\` — Preview Chat, Mini-App, Canvas, Trace, and SEP-2640 MCP skills locally with hot-reload.
-4. \`agenticos eval --live --trace\` — Verify end-to-end grounded behavior before publishing.
-5. \`agenticos publish --draft\` & \`agenticos preview create --guest\` — Share an isolated draft preview link.
-6. \`agenticos publish\` — Submit for Marketplace review when ready.
+1. \`agenticos init <slug> --template app-storage\` — Scaffold a per-user SQLite (\`SpecialistDataDO\`) + Mini-App + bundled functions starter (see \`examples/hk-personal-finance-analyst/\` for a complete flagship reference).
+2. \`agenticos validate\` — Verify manifest schema, \`storage/descriptor.json\` + migration SHA-256 digests, sandbox HTML, SSRF rules, secrets, and avatar dimensions.
+3. \`agenticos fn test <name> --args '{}'\` — Run Tier 2 bundled functions in a local isolated VM (add \`--live\` for Cloudflare V8).
+4. \`agenticos dev\` — Preview Chat, Mini-App (with local in-memory \`window.agenticosCanvas.db\`), Canvas, Trace, and SEP-2640 MCP skills locally with hot-reload.
+5. \`agenticos eval --live --trace\` — Verify end-to-end grounded behavior before publishing.
+6. \`agenticos publish --draft\` & \`agenticos preview create --guest\` — Share an isolated draft preview link (or author storage schemas over MCP with \`set_specialist_storage\`).
+7. \`agenticos publish\` — Submit for Marketplace review when ready.
 `;
 
 const REF_TOOL_ARCHITECTURE_MD = `# 3-Tier Specialist Tool Architecture
@@ -63,11 +64,12 @@ const REF_TOOL_ARCHITECTURE_MD = `# 3-Tier Specialist Tool Architecture
 Choose the **lowest tier** that solves the user's job. Never add specialist-specific custom tools, API routes, capability flags, or React panels to the AgenticOS platform.
 
 ## Tier 1 — Platform Built-ins (\`capabilities.*\` & \`capabilities.connectors[]\`)
-- Zero partner code or hosting: \`memory\`, \`webBrowsing\`, \`codeMode\`, \`interactiveCanvas\`, \`actionCards\`, \`audioCapture\`, \`mediaGeneration\`, \`websitePublishing\`, \`fileReading\`, \`reminders\`, \`productCards\`, \`structuredRecords\`, \`customSkills\`, \`teamMembers\`.
+- Zero partner code or hosting: \`memory\`, \`webBrowsing\`, \`codeMode\`, \`interactiveCanvas\`, \`actionCards\`, \`audioCapture\`, \`mediaGeneration\`, \`websitePublishing\`, \`fileReading\`, \`reminders\`, \`productCards\`, \`structuredRecords\`, \`appStorage\`, \`customSkills\`, \`teamMembers\`.
 - User-owned accounts belong in \`capabilities.connectors[]\` (\`gmail\`, \`google_drive\`, \`facebook\`, \`instagram\`, \`meta_ads\`, \`google_search_console\`, \`google_analytics\`, \`imap_smtp\`).
 
 ## Tier 2 — Agent-Bundled Primitives (Default for Specialist Logic & UI)
-- **\`functions[]\`:** Up to 8 sandboxed JS/MJS/TS/MTS modules (\`<= 256 KiB\` compiled each, \`512 KiB\` total, relative local imports auto-inlined). Direct network is disabled (\`globalOutbound: null\`); opt into up to 4 public HTTPS \`allowedHosts\` for host-pinned \`ctx.fetch\` with encrypted Partner Secrets and optional per-call \`billing\`.
+- **\`functions[]\`:** Up to 8 sandboxed JS/MJS/TS/MTS modules (\`<= 256 KiB\` compiled each, \`512 KiB\` total, relative local imports auto-inlined). Direct network is disabled (\`globalOutbound: null\`); opt into up to 4 public HTTPS \`allowedHosts\` for host-pinned \`ctx.fetch\` with encrypted Partner Secrets and optional per-call \`billing\`. When \`capabilities.appStorage: true\`, functions also receive \`ctx.db.{schema,query,aggregate,get,create,update,delete,batch}\` (mark read-only functions \`readOnly: true\` for \`run_js\` Code Mode).
+- **\`storage\` (\`capabilities.appStorage: true\`):** Dedicated per-user SQLite database (\`SpecialistDataDO\` + \`app-storage/v1\`, zero raw SQL, 48-byte UTF-8 \`LIKE\` cap, 16 MiB soft cap). Scaffold with \`agenticos init --template app-storage\`, author remotely via Consumer MCP \`set_specialist_storage\`, and see \`examples/hk-personal-finance-analyst/\` as the flagship relational Mini-App example.
 - **\`miniApp\` + \`miniApp.assets[]\`:** Self-contained \`app/*.html\` (\`<= 200 KiB\`) plus up to 16 companion R2 static/WASM assets (\`<= 2 MiB\` each, \`8 MiB\` total).
 - **\`templates[]\`:** Self-contained HTML Canvas deliverables (\`<= 120,000\` chars) or schema-backed data-driven players (\`#canvas-schema\` \`<= 8 KiB\`, \`maxItems <= 256\`).
 
@@ -93,6 +95,7 @@ const REF_CHAT_SURFACES_MD = `# Chat Surfaces, Chrome Freeze & Sandbox Bridge
 - \`artifact\`: \`{ id, version, inline, canDraft }\`
 - \`storage.get(key)\` / \`set(key, value)\` / \`delete(key)\`: per-thread KV (64 KiB cap)
 - \`artifacts.list/get/create/patch/delete\`: cross-thread records (\`capabilities.structuredRecords: true\`)
+- \`db.schema/query/aggregate/get/create/update/delete/batch/snapshot/reset\`: per-user SQLite (\`capabilities.appStorage: true\`); columns live on \`record.values\` (NOT \`record.data\`); escaped \`LIKE\` patterns capped at 48 UTF-8 bytes; fails closed (\`403\`) in guest/widget/preview sessions — always fall back gracefully to \`storage\` or local state
 - \`assets\` & \`fetchAsset(name)\`: R2 static/WASM companion assets
 - \`callFunction(name, args)\`: zero-LLM call to this specialist's own bundled \`functions[]\`
 - \`sendAction("composer.draft", { text })\` or \`sendAction(action, payload, label)\`
@@ -413,6 +416,7 @@ export function getDevMcpPrompt(
               `- Functions: ${fnNames}`,
               `- Templates: ${tplPaths}`,
               `- Mini-App: ${bundle.miniApp ? bundle.miniApp.entry : "none"}`,
+              `- Storage: ${bundle.storage ? `${bundle.storage.bundle.descriptor.app} (v${bundle.storage.bundle.descriptor.schema_version})` : "none"}`,
               `- External Tools: ${bundle.manifest.tools.length}`,
               "",
               "Check against `skill://agenticos-specialist-dev/SKILL.md`:",
