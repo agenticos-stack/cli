@@ -642,7 +642,13 @@ export const specialistListingWorkedExampleSchema = z.strictObject({
 });
 export type SpecialistListingWorkedExample = z.infer<typeof specialistListingWorkedExampleSchema>;
 
+const publicShareIdSchema = z
+  .string()
+  .trim()
+  .regex(/^sh_[a-f0-9]{20,32}$/, "sampleShareId must match sh_<20-32 lowercase hex chars>");
+
 export const specialistListingLocaleSchema = z.strictObject({
+  sampleShareId: publicShareIdSchema.optional(),
   metaTitle: z.string().trim().min(1).max(120).optional(),
   metaDescription: z.string().trim().min(1).max(220).optional(),
   outputLabel: z.string().trim().min(1).max(80).optional(),
@@ -679,7 +685,6 @@ export const specialistListingSchema = z.strictObject({
 export type SpecialistListing = z.infer<typeof specialistListingSchema>;
 
 const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-const PUBLIC_SHARE_ID_RE = /^sh_[a-f0-9]{20,32}$/;
 
 function isPublicPublisherUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -771,11 +776,7 @@ export const specialistManifestSchema = z
         "publisherUrl must be a public https:// URL (no localhost, IP literals, or embedded credentials)",
       )
       .optional(),
-    sampleShareId: z
-      .string()
-      .trim()
-      .regex(PUBLIC_SHARE_ID_RE, "sampleShareId must match sh_<20-32 lowercase hex chars>")
-      .optional(),
+    sampleShareId: publicShareIdSchema.optional(),
     summary: z.string().trim().min(1).max(500),
     promptFile: safeRelativePathSchema,
     skills: z.array(safeRelativePathSchema),

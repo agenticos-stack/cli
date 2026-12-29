@@ -4542,7 +4542,12 @@ describe("previewCommand and CLI preview subcommands", () => {
                 listing: {
                   searchAliases: ["roundtrip", "資料同步"],
                   pairedSlugs: ["invoice-maker"],
-                  en: { metaTitle: "Roundtrip Pro | AgenticOS", cardLabel: "Roundtrip" },
+                  en: {
+                    metaTitle: "Roundtrip Pro | AgenticOS",
+                    cardLabel: "Roundtrip",
+                    sampleShareId: "sh_abcdef0123456789abcd",
+                  },
+                  zhHk: { sampleShareId: "sh_0123456789abcdef0123456789abcdef" },
                 },
                 pricing: {
                   mode: "per_task",
@@ -4607,6 +4612,10 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(pulled.manifest.publisherUrl).toBe("https://acme.example.hk");
     expect(pulled.manifest.sampleShareId).toBe("sh_0123456789abcdef01234567");
     expect(pulled.manifest.listing?.searchAliases).toEqual(["roundtrip", "資料同步"]);
+    expect(pulled.manifest.listing?.en?.sampleShareId).toBe("sh_abcdef0123456789abcd");
+    expect(pulled.manifest.listing?.zhHk?.sampleShareId).toBe(
+      "sh_0123456789abcdef0123456789abcdef",
+    );
     expect(pulled.manifest.pricing.plans?.[0]?.tasksIncluded).toBe(5);
     expect(existsSync(join(existingDir, "prompt.md"))).toBe(false);
     expect(existsSync(join(existingDir, "evals.json"))).toBe(false);
@@ -4615,6 +4624,20 @@ describe("previewCommand and CLI preview subcommands", () => {
     );
     expect(readFileSync(join(existingDir, "assets/logo.png"))).toEqual(pngBytes);
     expect(validateCommand({ dir: existingDir }).valid).toBe(true);
+
+    for (const sampleShareId of [
+      "https://example.test/sh_0123456789abcdef0123",
+      "sh_0123456789abcdef012",
+      "sh_ABCDEF0123456789abcd",
+      "sh_abcdef0123456789abcdef01234567890",
+    ]) {
+      expect(
+        specialistManifestSchema.safeParse({
+          ...pulled.manifest,
+          listing: { en: { sampleShareId } },
+        }).success,
+      ).toBe(false);
+    }
 
     // Invalid presentation fields are rejected by specialistManifestSchema
     expect(
