@@ -813,6 +813,7 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
 - `look` — Optional built-in avatar look preset (`operations`, `support`, `content`, `custom`, `reception`, `bookkeeper`, `builder`, `designer`, `tester`, `guard`, `robot`, `whatsapp-cs`)
 - `avatar` — Optional relative path to a local PNG/JPEG/WebP avatar (max 2 MiB; uploaded automatically on `publish` and downloaded on `pull`)
 - `publisherName` / `publisherUrl` / `sampleShareId` — Optional verified creator attribution (1–80 chars, no emails; public `https://` URL; `sh_...` public snapshot ID)
+- `listing.en.sampleShareId` / `listing.zhHk.sampleShareId` — Optional public snapshots for each language. Chat and marketplace links use the matching snapshot or the top-level `sampleShareId` when that language has no override.
 - `listing` — Optional marketplace SEO, discovery, and worked-example metadata (preserved losslessly across `publish` and `pull`):
 
 ```json
