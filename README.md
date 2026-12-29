@@ -24,7 +24,7 @@ Create, validate, test, run, and publish a specialist:
 # 1. Authenticate with your Partner API key or email OTP
 agenticos login --api-key "aosk_..." --verify
 
-# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app, --currency USD)
+# 2. Scaffold a starter specialist (--template basic|tool-api|canvas-report|function-tool|mini-app|app-storage, --currency USD)
 agenticos init quote-studio --name "Quote Studio" --category operations --template function-tool --currency USD
 cd quote-studio
 
@@ -116,6 +116,7 @@ by run ID. Testing a private draft uses Chat credits but does not hire it.
 5. **Expanded Tier 2 & preview authoring tools on `https://mcp.agenticos.hk/specialists`:**
    - **Bundled Functions (Tier 2):** `upsert_specialist_function`, `delete_specialist_function`, and `test_specialist_function` (runs inside the real V8 isolate with host-pinned secrets).
    - **Canvas Templates & Mini-App (Tier 2):** `upsert_specialist_template`, `delete_specialist_template`, and `set_specialist_mini_app` (automatically validated against zero-CDN sandbox HTML rules).
+   - **Per-User SQLite Storage (Tier 2):** `set_specialist_storage` sets, updates, or clears (`clear: true`) the declarative `app-storage/v1` descriptor and contiguous migrations on the current draft revision (validated against schema, byte caps, and secret/injection scanners).
    - **Private Draft Previews:** `create_specialist_preview`, `list_specialist_previews`, and `revoke_specialist_preview`.
    - **Secret Metadata:** `list_specialist_secrets` lists masked names/hosts/headers (never plaintext values; set or rotate secret values via Partner Studio or `agenticos secrets set`).
 6. **SEP-2640 Skills over MCP & Prompts:** Both `https://mcp.agenticos.hk/specialists` and local `agenticos dev` (`/mcp`) expose SEP-2640 `skills/list`, `skills/get`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get` (`design-specialist`, `review-specialist-bundle`), serving `skill://agenticos-specialist-dev/SKILL.md` (plus `references/chat-surfaces.md`, `references/visual-standards.md`, `references/tool-architecture.md`) and bundled specialist skills (`skill://specialists/<slug>/<skill-name>/SKILL.md`).
@@ -367,7 +368,7 @@ hk-grant-advisor/
 - `--name <display-name>` — Human-readable specialist name
 - `--category <category>` — Marketplace category (defaults to `operations`)
 - `--currency <ISO>` — 3-letter ISO 4217 currency code for `pricing.currency` (defaults to `USD`; e.g. `USD`, `EUR`, `GBP`, `HKD`, `SGD`)
-- `--template <name>` — Starter template: `basic` (default), `tool-api` (Tier 3 read-only `http_get` tool + deterministic mock eval), `canvas-report` (schema-backed `#canvas-schema`/`#canvas-data` zero-CDN interactive Canvas template + deliverable eval), `function-tool` (Tier 2 sandboxed V8 isolate `functions/calculate.js` tool, optional `allowedHosts` for `ctx.fetch`), or `mini-app` (Tier 2 self-contained `app/index.html` sidebar Mini-App)
+- `--template <name>` — Starter template: `basic` (default), `tool-api` (Tier 3 read-only `http_get` tool + deterministic mock eval), `canvas-report` (schema-backed `#canvas-schema`/`#canvas-data` zero-CDN interactive Canvas template + deliverable eval), `function-tool` (Tier 2 sandboxed V8 isolate `functions/calculate.js` tool, optional `allowedHosts` for `ctx.fetch`), `mini-app` (Tier 2 self-contained `app/index.html` sidebar Mini-App), or `app-storage` (Tier 2 per-user SQLite `storage/descriptor.json` + `storage/0001-init.json`, bundled `functions/log-item.js` & read-only `functions/summary-stats.js`, and `app/index.html` Mini-App using `window.agenticosCanvas.db` with graceful preview fallback)
 - `--force` — Overwrite an existing `agenticos.specialist.json`
 
 ### `agenticos fn test <name>`
@@ -917,14 +918,14 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
   - `await window.agenticosCanvas.artifacts.create(input)` → `Artifact` (`{ kind?, title, summary?, status?, data? }`)
   - `await window.agenticosCanvas.artifacts.patch(artifactId, patch)` → `Artifact` (shallow-merges `data`)
   - `await window.agenticosCanvas.artifacts.delete(artifactId)` → `{ deleted: boolean, id: string }`
-- `window.agenticosCanvas.db` — Host-persisted per-user relational SQLite database (`SpecialistDataDO` + `app-storage/v1`, scoped strictly to `(userId, roleId)`) when `capabilities.appStorage: true` and `storage` is declared (authenticated owners only; fail-closed `403` for guest/widget/preview sessions; **zero raw SQL**):
+- `window.agenticosCanvas.db` — Host-persisted per-user relational SQLite database (`SpecialistDataDO` + `app-storage/v1`, scoped strictly to `(userId, roleId)`) when `capabilities.appStorage: true` and `storage` is declared (authenticated owners only; fail-closed `403` for guest/widget/preview sessions — always fall back gracefully to `window.agenticosCanvas.storage` or in-memory state when `bridge.db` rejects; **zero raw SQL**). Each returned `AppStorageRecord` has shape `{ id, revision, createdAt, updatedAt, values }` — **table columns live on `record.values`, NOT `record.data`**:
   - `await window.agenticosCanvas.db.schema()` → declared tables, columns, indexes, schema version, and database size usage
-  - `await window.agenticosCanvas.db.query({ table, filters?, sort?, limit?, cursor?, query? })` → structured query (`eq`, `contains`, `prefix`, `gte`, `lte`, `in`, `has`; max 100 rows/page; escaped `LIKE` patterns capped at **48 UTF-8 bytes**)
-  - `await window.agenticosCanvas.db.aggregate({ table, groupBy?, sums?, filters?, query? })` → grouped counts & integer sums (up to 2 `groupBy` columns, 16 `sums`)
-  - `await window.agenticosCanvas.db.get({ table, id })` → single record or `null`
-  - `await window.agenticosCanvas.db.create({ table, id?, data })` → creates record with revision `1`
-  - `await window.agenticosCanvas.db.update({ table, id, data, expectedRevision? })` → updates record with optional optimistic-concurrency CAS (`revision_conflict` on mismatch)
-  - `await window.agenticosCanvas.db.delete({ table, id, expectedRevision? })` → deletes record
+  - `await window.agenticosCanvas.db.query({ table, filters?, sort?, limit?, cursor?, query? })` → `{ table, records: AppStorageRecord[], total, nextCursor }` (read columns from `record.values`; structured filters `eq`, `contains`, `prefix`, `gte`, `lte`, `in`, `has`; max 100 rows/page; escaped `LIKE` patterns capped at **48 UTF-8 bytes**)
+  - `await window.agenticosCanvas.db.aggregate({ table, groupBy?, sums?, filters?, query? })` → `{ table, groups: [{ key, count, sums }], truncated }` (up to 2 `groupBy` columns, 16 `sums`)
+  - `await window.agenticosCanvas.db.get({ table, id })` → `{ table, record: AppStorageRecord | null }`
+  - `await window.agenticosCanvas.db.create({ table, id?, data })` → `{ table, record: AppStorageRecord }` (creates record with revision `1`)
+  - `await window.agenticosCanvas.db.update({ table, id, data, expectedRevision? })` → `{ table, record: AppStorageRecord }` (optional optimistic-concurrency CAS; `revision_conflict` on mismatch)
+  - `await window.agenticosCanvas.db.delete({ table, id, expectedRevision? })` → `{ table, record: AppStorageRecord }`
   - `await window.agenticosCanvas.db.batch({ operations })` → atomic multi-op transaction (`create`/`update`/`delete`, up to 100 ops)
   - `await window.agenticosCanvas.db.snapshot()` / `await window.agenticosCanvas.db.reset()` → full JSON export / table reset (local in-memory mock also available automatically in `agenticos dev`)
 - `await window.agenticosCanvas.callFunction(name, args)` — Directly invokes one of this specialist's own bundled `functions[]` with **zero LLM round-trip** via authenticated `POST /v2/chat/agents/:roleId/functions/:name` (rate-limited, strictly limited to functions declared on that exact specialist).
@@ -932,6 +933,14 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
 ### Tier 2 Per-User SQLite Storage (`capabilities.appStorage` & `storage`)
 
 Give your specialist a dedicated, private per-user SQLite database (`SpecialistDataDO` backed by `app-storage/v1`) without deploying an external database or Cloudflare Worker. Every authenticated owner gets an isolated `(userId, roleId)` Durable Object automatically erased on GDPR account deletion.
+
+Scaffold a working relational starter in one command, or inspect the flagship multi-table example (`examples/hk-personal-finance-analyst/`, featuring typed `accounts`, `deposits`, and `transactions` tables + SQL-aggregated `window.agenticosCanvas.db` Mini-App with `bridge.storage` fallback):
+
+```bash
+agenticos init my-tracker --name "My Tracker" --template app-storage
+```
+
+You can also set, update, or clear a draft specialist's storage bundle over Consumer MCP using `set_specialist_storage`.
 
 1. Enable `capabilities.appStorage: true` and point `storage.descriptor` to `storage/descriptor.json` in `agenticos.specialist.json`:
 
@@ -1006,11 +1015,46 @@ Example migration (`storage/0001-init.json`):
 - **Bundled `functions[]` (`ctx.db.*`):** Functions receive `ctx.db.{schema,query,aggregate,get,create,update,delete,batch}` in authenticated owner runs (never in guest/widget/preview). Mark read-only functions `"readOnly": true` in `manifest.functions[]` so they remain callable inside Code Mode (`run_js`) with a read-only DB bridge.
 - **LLM & Code Mode (`run_js`) access:** The specialist LLM gets `db_schema`, `db_query`, `db_aggregate`, `db_create`, `db_update`, `db_delete`, and `db_batch` (bulk deletes with `>1` delete in `db_batch` require an explicit inline Approval Card and cannot use standing auto-approval). Inside `run_js` Code Mode, **only read-only** `db_schema`, `db_query`, and `db_aggregate` are exposed — mutating DB calls are never permitted in `run_js`.
 - **Local testing:** `agenticos validate` verifies descriptor limits, contiguous versions `1..N`, migration SHA-256 digests, and column/index rules; `agenticos dev` exposes an in-memory `window.agenticosCanvas.db` bridge (including the 48-byte `LIKE` check and atomic `batch` rollback) so you can test Mini-Apps locally before `agenticos publish` / `agenticos pull`.
-- `await window.agenticosCanvas.renderMedia(input)` — Private bundled Mini-App pilot only. Requires `mediaGeneration`, a read-only `http_get` catalog at `https://<host>/v1/catalog`, a host-pinned `RENDER_SERVICE` Bearer Partner Secret, and explicit API operator approval (`PARTNER_RENDER_HOSTS`: comma-separated `specialistId=hostname` pairs). The ordinary tool can read the catalog, not spend. Other Canvas contexts do not have this bridge.
-  - `{op:"catalog"}` lists approved hosts and voices. For a voice with `sample`, `{op:"sample",id:voice.sample}` returns its prerecorded MP3 without a purchase. `{op:"image",bytes}` uploads a JPEG `ArrayBuffer` up to 2 MiB and returns `{id}`. `{op:"file",id}` returns an authorized Blob for preview or download.
-  - `{op:"quote",project}` returns an order with `id`, `state`, `summary`, tokenized `items`, `tokens` and millisecond `expiresAt`. For a staged preview, send `mode:"audio"`, `voice`, `rights:true` and three `scenes` with `speech`. An optional `take` (32 lowercase hex characters) requests a different recording of a line; keep it unchanged on retry. The paid package contains `files.audio1`, `files.audio2`, `files.audio3` (MP3, each up to 2 MiB). Reusing only paid recordings can cost zero.
-  - After review, quote a separate `mode:"video"` project with the audio order's `previewId` (its `id`), identical voice and speech including takes, `host`, `rights:true`, `caption` on each scene and uploaded `image` IDs on the last two. Video receipts contain `files.video`, `files.cover`, `files.subtitles`. Unstaged video integrations omit both `mode` and `previewId`.
-  - `{op:"start",id}` asks Chat to read and confirm the current quote for that stage. Never pass a customer, URL, fee, or approval in the Mini-App. Save the order ID before starting. Resume with `{op:"status",id}` until `paid` or `failed`. Only complete, verified packages settle. Reopen the same order after interruption or insufficient balance; its debit cannot repeat. File IDs are opaque and scoped to the customer.
+- `await window.agenticosCanvas.renderMedia(input)` — Declarative async partner-order / binary-artifact render bridge for bundled Mini-Apps (`capabilities.asyncMediaRender: true` + top-level `renderGateway`). Also retains zero-downtime compatibility for legacy `PARTNER_RENDER_HOSTS` (`presenter-v1`) bundles. Other Canvas contexts do not have this bridge.
+  - **Declarative manifest config (`async-order-v1` or `presenter-v1`):**
+    ```json
+    {
+      "capabilities": { "asyncMediaRender": true },
+      "renderGateway": {
+        "protocol": "async-order-v1",
+        "baseUrl": "https://render.example.com",
+        "secretName": "RENDER_SERVICE",
+        "allowedOutputs": {
+          "video": { "mime": "video/mp4", "maxBytes": 50331648 },
+          "report": { "mime": "application/pdf", "maxBytes": 4194304 }
+        }
+      }
+    }
+    ```
+    Register a host-pinned Partner Secret matching `secretName` and `baseUrl` host (`agenticos secrets set RENDER_SERVICE --host render.example.com --value-env ...`). `baseUrl` must be a bare public `https://` origin (no private/internal or platform hosts). Global output ceilings enforce `<= 48 MiB` for `video/mp4`/`video/webm` and `<= 4 MiB` for allowed audio, image, PDF, JSON, and text MIME types (`text/html` and `image/svg+xml` are blocked).
+  - **`async-order-v1` flow (generic, schema-agnostic):**
+    - `{op:"catalog"}` calls `GET /v1/catalog`.
+    - `{op:"quote",payload}` calls `POST /v1/orders` with `{op:"quote",payload}` and returns `{orderId, state:"quoted", estimatedTokens, summary?, items?, expiresAt?}`.
+    - `{op:"start",orderId}` asks Chat to fetch the authoritative quote and confirm the exact token amount with the user, stores an immutable R2 approval record, and dispatches `POST /v1/orders` with `{op:"start",orderId,estimatedTokens}`.
+    - `{op:"status",orderId}` polls `GET /v1/orders/:id`. When `state === "ready"`, the host validates every deliverable in `files: Record<string, { url, sha256, mime, bytes }>` against `allowedOutputs` (or global ceilings), verifies SHA-256 byte-for-byte into private R2 escrow, executes a single idempotent wallet debit, calls `{op:"settle",orderId,tokens}`, writes `paid/{orderId}`, and returns `{state:"paid", files:{[kind]: opaqueFileId}}`.
+    - `{op:"file",id}` downloads a paid R2 deliverable as a `Blob` (`GET /v2/chat/agents/:roleId/mini-app/renders/files/:id`).
+  - **`presenter-v1` flow (legacy & declarative compat):**
+    - `{op:"catalog"}` lists approved hosts and voices; `{op:"sample",id}` returns prerecorded MP3/MP4 samples; `{op:"image",bytes}` uploads a JPEG `ArrayBuffer` up to 2 MiB; `{op:"quote",project}` quotes staged `audio` (`audio1..3`) or `video` (`video`/`cover`/`subtitles`/`clean`) packages; `{op:"start",id}` confirms and dispatches; `{op:"status",id}` settles and returns opaque `files` IDs.
+- `await window.agenticosCanvas.mcp.call({ tool, arguments?, idempotencyKey? })` (or `mcp.call(tool, arguments?, { idempotencyKey? })`) — Host-mediated User-OAuth MCP Mini-App bridge declared via top-level `mcpBridge`. Invokes allowlisted MCP tools on the signed-in user's connected OAuth account through `POST /v2/chat/agents/:roleId/mini-app/mcp/call` without exposing raw OAuth tokens to the iframe or LLM:
+  ```json
+  {
+    "mcpBridge": {
+      "connectorKey": "loyalty-pos",
+      "uiOnly": true,
+      "allowedTools": ["execute_tool", "request_action"],
+      "maxCallsPerMinute": 60
+    }
+  }
+  ```
+  - **`uiOnly: true` (default):** Automatically excludes `connectorKey` tools from the LLM tool list and Code Mode (`run_js`) so sensitive PII or counter writes stay strictly inside the user-driven Mini-App UI.
+  - **Fail-closed auth & rate limits:** Rejects unauthenticated (`401`), guest/widget/preview (`403`), undeclared tools (`403 tool_not_allowed`), and per-`(userId, roleId)` rate limits (`maxCallsPerMinute`, default `60`, max `120`). Returns structured error codes (`err.code === "not_connected"` or `"needs_reauth"`) when the user needs to connect or reconnect OAuth.
+  - **Local testing:** `agenticos dev` validates `mcpBridge.allowedTools` locally and returns a deterministic dev stub payload.
+- `await window.agenticosCanvas.scanQr(opts?)` — Host-mediated QR code scanner modal gated on `capabilities.qrScanner: true` for authenticated Mini-Apps. Opens a lazy-loaded camera (`getUserMedia` + `jsQR`) + manual text-code fallback dialog on the host (never granting camera permissions to the opaque sandbox iframe) and resolves `{ value: string, source: "camera" | "manual" }` (or rejects with `err.code === "cancelled"` on Cancel/Escape). In `agenticos dev`, opens a simulated manual prompt stub.
 - `window.agenticosCanvas.sendAction(action, payload?, label?)` — Triggers a chat turn (or prefills the composer when `payload.mode === "prefill"`).
 - `window.agenticosCanvas.onHostMessage(handler)` — Receives host events pushed into the Mini-App (buffered if sent before registration), including assistant replies and `{ kind: "artifacts_changed", roleId, at }` notifications after chat turns or draft creation.
 
@@ -1059,9 +1103,14 @@ Set `visibility: "private"` and `allowPublicShare: false` in the manifest before
   - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true`)
   - `audioCapture`: Enable inline live mic capture & audio file ASR card (`boolean`, defaults to `false`)
   - `mediaGeneration`: Enable image/video generation tools (`boolean`, defaults to `false`)
+  - `asyncMediaRender`: Enable the declarative async partner-order / binary-artifact Mini-App render gateway (`boolean`, defaults to `false`; requires top-level `renderGateway` + host-pinned Partner Secret)
+  - `qrScanner`: Enable the host-mediated QR scanner modal (`window.agenticosCanvas.scanQr()`) for bundled Mini-Apps in authenticated Chat sessions (`boolean`, defaults to `false`)
   - `websitePublishing`: Allow publishing generated static HTML sites (`boolean`, defaults to `false`)
   - `fileReading`: Controls non-image document/text attachment extraction (`boolean`, defaults to `true` at runtime)
   - `reminders`: Enable scheduled reminders & recurring checks (`boolean`, defaults to `false`)
+  - `whatsappInbox`: Enable Consumer Chat Linked WhatsApp inbox tools, pairing card, and public FAQ grounding (`boolean`, defaults to `false`)
+  - `whatsappInboxMode`: Linked WhatsApp operating mode (`"full" | "draft_only"`, requires `whatsappInbox: true`). `"draft_only"` forces review-only private DM drafts, blocks group chats, auto-send, rule mutations, and write MCP tools.
+  - `whatsappEnquiries`: Enable private WhatsApp enquiry follow-up ledger and reminders (`boolean`, requires `whatsappInbox: true`). Note: free pairing trials (`linked_whatsapp_trial_eligible`) and private venue booking cards (`whatsapp_booking_card_enabled`) are operator-owned D1 policies and cannot be enabled from a partner manifest.
   - `productCards` / `structuredRecords` / `appStorage` / `customSkills`: Optional capability toggles for verified product cards, persistent sidebar records, per-user Specialist DO SQLite (`app-storage/v1` with declarative `storage` descriptor + migrations), and user custom skills
   - _Legacy connector booleans (100% backward-compatible with `capabilities.connectors[]`):_ `email`, `googleDrive`, `socialMedia`, `metaAds`, `searchConsole`, `analytics`
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`

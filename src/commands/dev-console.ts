@@ -486,6 +486,8 @@ export function buildDevConsoleHtml(meta: {
           + "var pendingFn=Object.create(null);"
           + "var pendingAsset=Object.create(null);"
           + "var pendingMedia=Object.create(null);"
+          + "var pendingMcp=Object.create(null);"
+          + "var pendingQr=Object.create(null);"
           + "var pendingCopy=Object.create(null);"
           + "function sendAction(action,actionPayload,label){"
           + "if(typeof action!=='string')return;"
@@ -582,6 +584,30 @@ export function buildDevConsoleHtml(meta: {
           + "window.parent.postMessage({type:'agenticos:canvas-fetch-asset',token:token,requestId:reqId,name:clean},'*');"
           + "});"
           + "}"
+          + "function callMcp(toolOrReq,args,opts){"
+          + "return new Promise(function(resolve,reject){"
+          + "if(!window.parent||window.parent===window){reject(new Error('Host MCP bridge is unavailable.'));return;}"
+          + "var reqObj=typeof toolOrReq==='string'?{tool:toolOrReq,arguments:args,idempotencyKey:opts&&opts.idempotencyKey}:(toolOrReq&&typeof toolOrReq==='object'&&!Array.isArray(toolOrReq)?toolOrReq:null);"
+          + "if(!reqObj||typeof reqObj.tool!=='string'||!/^[a-zA-Z0-9._:-]{1,80}$/.test(reqObj.tool.trim())){reject(new Error('Invalid MCP tool name.'));return;}"
+          + "var reqId='mc_'+(++reqSeq);"
+          + "pendingMcp[reqId]={resolve:resolve,reject:reject};"
+          + "var msg={type:'agenticos:canvas-mcp',token:token,requestId:reqId,tool:reqObj.tool.trim()};"
+          + "if(reqObj.arguments&&typeof reqObj.arguments==='object'&&!Array.isArray(reqObj.arguments))msg.arguments=reqObj.arguments;"
+          + "if(typeof reqObj.idempotencyKey==='string'&&reqObj.idempotencyKey.trim())msg.idempotencyKey=reqObj.idempotencyKey.trim().slice(0,128);"
+          + "window.parent.postMessage(msg,'*');"
+          + "});"
+          + "}"
+          + "var mcpApi=Object.freeze({call:callMcp});"
+          + "function scanQr(opts){"
+          + "return new Promise(function(resolve,reject){"
+          + "if(!window.parent||window.parent===window){reject(new Error('Host QR scanner bridge is unavailable.'));return;}"
+          + "var reqId='qr_'+(++reqSeq);"
+          + "pendingQr[reqId]={resolve:resolve,reject:reject};"
+          + "var msg={type:'agenticos:canvas-qr',token:token,requestId:reqId};"
+          + "if(opts&&typeof opts==='object'&&!Array.isArray(opts))msg.req=opts;"
+          + "window.parent.postMessage(msg,'*');"
+          + "});"
+          + "}"
           + "function onHostMessage(fn){"
           + "if(typeof fn!=='function')return function(){};"
           + "hostListeners.push(fn);"
@@ -591,7 +617,7 @@ export function buildDevConsoleHtml(meta: {
           + "}"
           + "return function(){var idx=hostListeners.indexOf(fn);if(idx!==-1)hostListeners.splice(idx,1);};"
           + "}"
-          + "window.agenticosCanvas={sendAction:sendAction,copyText:copyText,reportResult:reportResult,renderMedia:renderMedia,onHostMessage:onHostMessage,locale:activeLocale,artifact:activeArtifact,assets:activeAssets,fetchAsset:fetchAsset,storage:storageApi,artifacts:artifactsApi,db:dbApi,callFunction:callFunction};"
+          + "window.agenticosCanvas={sendAction:sendAction,copyText:copyText,reportResult:reportResult,renderMedia:renderMedia,onHostMessage:onHostMessage,locale:activeLocale,artifact:activeArtifact,assets:activeAssets,fetchAsset:fetchAsset,storage:storageApi,artifacts:artifactsApi,db:dbApi,mcp:mcpApi,scanQr:scanQr,callFunction:callFunction};"
           + "window.addEventListener('message',function(event){"
           + "if(event.source!==window.parent)return;"
           + "var payload=event.data;"
@@ -612,6 +638,12 @@ export function buildDevConsoleHtml(meta: {
           + "if(payload.type==='agenticos:canvas-media-result'&&pendingMedia[payload.requestId]){"
           + "var pm=pendingMedia[payload.requestId];delete pendingMedia[payload.requestId];"
           + "if(payload.ok)pm.resolve(payload.value);else pm.reject(new Error(payload.error||'Media request failed'));return;}"
+          + "if(payload.type==='agenticos:canvas-mcp-result'&&pendingMcp[payload.requestId]){"
+          + "var pmc=pendingMcp[payload.requestId];delete pendingMcp[payload.requestId];"
+          + "if(payload.ok)pmc.resolve(payload.value===undefined?null:payload.value);else{var me=new Error(payload.error||'MCP call failed');if(typeof payload.code==='string'&&payload.code)me.code=payload.code;pmc.reject(me);}return;}"
+          + "if(payload.type==='agenticos:canvas-qr-result'&&pendingQr[payload.requestId]){"
+          + "var pqr=pendingQr[payload.requestId];delete pendingQr[payload.requestId];"
+          + "if(payload.ok)pqr.resolve(payload.value===undefined?null:payload.value);else{var qe=new Error(payload.error||'QR scan failed');if(typeof payload.code==='string'&&payload.code)qe.code=payload.code;pqr.reject(qe);}return;}"
           + "if(payload.type==='agenticos:canvas-copy-result'&&pendingCopy[payload.requestId]){"
           + "var pc=pendingCopy[payload.requestId];delete pendingCopy[payload.requestId];pc(payload.ok===true);return;}"
           + "if(payload.type==='agenticos:host-message'){"
@@ -1077,6 +1109,98 @@ export function buildDevConsoleHtml(meta: {
             },
             "*",
           );
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-mcp" && typeof data.requestId === "string" && typeof data.tool === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          const cfg = miniAppMeta && miniAppMeta.mcpBridge;
+          if (!cfg || !Array.isArray(cfg.allowedTools)) {
+            replyTarget.postMessage({
+              type: "agenticos:canvas-mcp-result",
+              token: replyToken,
+              requestId: data.requestId,
+              ok: false,
+              code: "mcp_bridge_disabled",
+              error: 'Mini-App MCP bridge is not declared in agenticos.specialist.json ("mcpBridge").',
+            }, "*");
+            return;
+          }
+          if (!cfg.allowedTools.includes(data.tool)) {
+            replyTarget.postMessage({
+              type: "agenticos:canvas-mcp-result",
+              token: replyToken,
+              requestId: data.requestId,
+              ok: false,
+              code: "tool_not_allowed",
+              error: 'Tool "' + data.tool + '" is not in mcpBridge.allowedTools.',
+            }, "*");
+            return;
+          }
+          replyTarget.postMessage({
+            type: "agenticos:canvas-mcp-result",
+            token: replyToken,
+            requestId: data.requestId,
+            ok: true,
+            value: {
+              ok: true,
+              isError: false,
+              textPayload: JSON.stringify({
+                devStub: true,
+                connectorKey: cfg.connectorKey,
+                tool: data.tool,
+                arguments: data.arguments || {},
+              }),
+              summary: "Local dev MCP bridge stub (" + cfg.connectorKey + "/" + data.tool + ")",
+              structuredContent: {
+                devStub: true,
+                connectorKey: cfg.connectorKey,
+                tool: data.tool,
+                arguments: data.arguments || {},
+              },
+              latencyMs: 1,
+            },
+          }, "*");
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-qr" && typeof data.requestId === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          if (!miniAppMeta || miniAppMeta.qrScanner !== true) {
+            replyTarget.postMessage({
+              type: "agenticos:canvas-qr-result",
+              token: replyToken,
+              requestId: data.requestId,
+              ok: false,
+              code: "qr_scanner_disabled",
+              error: 'Host QR scanner is not enabled (set capabilities.qrScanner: true in agenticos.specialist.json).',
+            }, "*");
+            return;
+          }
+          const promptLabel = (data.req && typeof data.req.prompt === "string" && data.req.prompt.trim())
+            ? data.req.prompt.trim()
+            : "Enter simulated QR code value (dev console stub):";
+          const entered = typeof window.prompt === "function" ? window.prompt(promptLabel, "") : null;
+          if (entered === null || !entered.trim()) {
+            replyTarget.postMessage({
+              type: "agenticos:canvas-qr-result",
+              token: replyToken,
+              requestId: data.requestId,
+              ok: false,
+              code: "cancelled",
+              error: "QR scan cancelled.",
+            }, "*");
+            return;
+          }
+          replyTarget.postMessage({
+            type: "agenticos:canvas-qr-result",
+            token: replyToken,
+            requestId: data.requestId,
+            ok: true,
+            value: { value: entered.trim(), source: "manual" },
+          }, "*");
           return;
         }
 
