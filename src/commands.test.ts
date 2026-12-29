@@ -27,6 +27,7 @@ import { buildSpecialistBundle, publishCommand } from "./commands/publish.js";
 import { pullCommand } from "./commands/pull.js";
 import { parseExpiresHours, previewCommand } from "./commands/preview.js";
 import { ratingsCommand } from "./commands/ratings.js";
+import { statusCommand } from "./commands/status.js";
 import { testCommand } from "./commands/test.js";
 import {
   applyTrainProposal,
@@ -34,10 +35,14 @@ import {
   saveTrainProposal,
   trainCommand,
 } from "./commands/train.js";
-import { validateCommand } from "./commands/validate.js";
+import { parseRasterImageDimensions, validateCommand } from "./commands/validate.js";
 import { widgetCommand } from "./commands/widget.js";
 import { bundlePartnerFunction } from "./function-bundler.js";
 import { MANIFEST_FILENAME, specialistManifestSchema } from "./manifest.js";
+import { generateLocalSpecialistReply, loadSpecialistBundle } from "./specialist-runtime.js";
+import { computeStorageSha256 } from "./storage.js";
+import { buildDevConsoleHtml } from "./commands/dev-console.js";
+import { startDevServer } from "./commands/dev.js";
 
 const tempDirs: string[] = [];
 
@@ -55,6 +60,17 @@ afterEach(() => {
 });
 
 describe("partner-cli commands & end-to-end workflows", () => {
+  it("allows a canonical outgoing selection but rejects self, aliases with whitespace and duplicates", () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "team-writer", targetDir: dir });
+    const manifest = JSON.parse(readFileSync(join(dir, MANIFEST_FILENAME), "utf8"));
+    const parse = (teamMembers: unknown) =>
+      specialistManifestSchema.safeParse({ ...manifest, capabilities: { teamMembers } });
+    for (const valid of [true, false, [], ["spec_designer"]])
+      expect(parse(valid).success).toBe(true);
+    for (const invalid of [["team-writer"], ["*"], ["name with spaces"], ["spec_one", "spec_one"]])
+      expect(parse(invalid).success).toBe(false);
+  });
   it("reviews and applies the exact saved local improvement without another trainer call", async () => {
     const dir = makeTempDir();
     initCommand({ slug: "review-bot", targetDir: dir });
@@ -253,10 +269,18 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(initRes.slug).toBe("hk-grant-advisor");
     expect(initRes.filesCreated).toEqual([
       "agenticos.specialist.json",
+      "AGENTS.md",
       "prompts/system.md",
       "skills/checklist.md",
       "evals/smoke.json",
     ]);
+    expect(initRes.manifest.tools).toEqual([]);
+    const agentsMd = readFileSync(join(specialistDir, "AGENTS.md"), "utf8");
+    expect(agentsMd).toContain("agenticos-specialist-agents-md: v1");
+    expect(agentsMd).toContain("3-Tier Tool Architecture");
+    expect(agentsMd).toContain("Chat Portal Chrome Freeze");
+    expect(agentsMd).toContain("window.agenticosCanvas");
+    expect(agentsMd).toContain("/canvas-tokens.css");
 
     const validation = validateCommand({ dir: specialistDir });
     expect(validation.valid).toBe(true);
@@ -778,6 +802,29 @@ describe("partner-cli commands & end-to-end workflows", () => {
     writeFileSync(targetFile, "// entry\n", "utf8");
     symlinkSync(targetFile, linkFile);
     expect(isDirectCliEntry(pathToFileURL(targetFile).href, linkFile)).toBe(true);
+  });
+
+  it("warns about disabled reference files and keeps them out of local replies without dropping the upload", () => {
+    const dir = join(makeTempDir(), "merchant-bot");
+    initCommand({ slug: "merchant-bot", targetDir: dir });
+    const path = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    manifest.knowledge = ["guide.md"];
+    manifest.memory.bundle = false;
+    writeFileSync(join(dir, "guide.md"), "# Guide\n- Hidden pickup instructions\n");
+    writeFileSync(path, JSON.stringify(manifest));
+    const validation = validateCommand({ dir });
+    expect(validation.valid).toBe(true);
+    expect(validation.warnings).toContainEqual(expect.stringContaining("memory.bundle"));
+    const bundle = loadSpecialistBundle(dir);
+    expect(bundle.knowledge[0]?.content).toContain("Hidden pickup instructions");
+    expect(generateLocalSpecialistReply(bundle, "Pickup").reply).not.toContain(
+      "Hidden pickup instructions",
+    );
+    bundle.manifest.memory.bundle = true;
+    expect(generateLocalSpecialistReply(bundle, "Pickup").reply).toContain(
+      "Hidden pickup instructions",
+    );
   });
 
   it("validates knowledge[] + http_get tool parameters and runs create -> eval -> submit flow on publish", async () => {
@@ -3593,6 +3640,29 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(res.specialists[0]?.slug).toBe("html-markup-helper");
   });
 
+  it("preserves offline Chat thread state declarations and rejects network access", () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "stateful-tool", targetDir: dir, template: "function-tool" });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    const fn = (manifest.functions as Array<Record<string, unknown>>)[0]!;
+    fn.threadState = true;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(validateCommand({ dir }).valid).toBe(true);
+    expect(loadSpecialistBundle(dir).functions[0]?.threadState).toBe(true);
+
+    fn.allowedHosts = ["example.com"];
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(() => validateCommand({ dir })).toThrow(
+      "threadState functions cannot declare allowedHosts",
+    );
+
+    fn.allowedHosts = [];
+    fn.threadState = "true";
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(() => validateCommand({ dir })).toThrow("functions.0.threadState");
+  });
+
   it("validates function allowedHosts against SSRF policy", () => {
     const dir = makeTempDir();
     initCommand({ slug: "fx-tool", targetDir: dir, template: "function-tool" });
@@ -3864,9 +3934,10 @@ describe("previewCommand and CLI preview subcommands", () => {
 
     const validated = validateCommand({ dir });
     expect(validated.valid).toBe(true);
-    expect(validated.warnings).toHaveLength(2);
+    expect(validated.warnings).toHaveLength(3);
     expect(validated.warnings.some((w) => w.includes(">200"))).toBe(true);
     expect(validated.warnings.some((w) => w.includes("api.example.com"))).toBe(true);
+    expect(validated.warnings.some((w) => w.includes("Tier 2 bundled functions[]"))).toBe(true);
 
     const valOut: string[] = [];
     const valCode = await runCli(["validate", "--dir", dir], {
@@ -5119,5 +5190,1094 @@ describe("previewCommand and CLI preview subcommands", () => {
       command: "ratings",
       slug: "eu-advisor",
     });
+  });
+
+  it("displays contextStatus in statusCommand when present and remains compatible without it", async () => {
+    const baseSpecialist = {
+      id: "spec_ctx_1",
+      slug: "hk-deals",
+      roleId: "hk-deals",
+      name: "HK Deals",
+      category: "finance",
+      summary: "Tracks HK deals",
+      status: "listed",
+      pricingMode: "free_hire",
+      priceCents: 0,
+      currency: "HKD",
+      bundleSha256: "abc123",
+      evalPassed: true,
+    };
+
+    const withoutCtx = await statusCommand({
+      slug: "spec_ctx_1",
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_ctx123",
+      fetchImpl: async () => Response.json({ ok: true, data: { specialist: baseSpecialist } }),
+    });
+    expect(withoutCtx.contextStatus).toBeUndefined();
+    expect(withoutCtx.formatted).not.toContain("Memory Policy:");
+
+    const withCtx = await statusCommand({
+      slug: "spec_ctx_1",
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_ctx123",
+      fetchImpl: async () =>
+        Response.json({
+          ok: true,
+          data: {
+            specialist: baseSpecialist,
+            contextStatus: {
+              profile: "private",
+              memoryEnabled: true,
+              owner: { user: "disabled", specialist: "read_write", business: "disabled" },
+              external: { user: "disabled", specialist: "disabled", business: "disabled" },
+              sources: [
+                {
+                  tool: "get_hk_rate_benchmarks",
+                  id: "hk_rate_benchmarks",
+                  status: "approved",
+                  ttlSeconds: 300,
+                },
+                {
+                  tool: "get_other_feed",
+                  id: "other_feed",
+                  status: "unregistered",
+                  ttlSeconds: null,
+                },
+                {
+                  tool: "get_private_feed",
+                  id: "priv_feed",
+                  status: "private",
+                  ttlSeconds: null,
+                },
+              ],
+            },
+          },
+        }),
+    });
+    expect(withCtx.contextStatus?.profile).toBe("private");
+    expect(withCtx.formatted).toContain("Memory Policy: private (enabled: yes");
+    expect(withCtx.formatted).toContain(
+      "get_hk_rate_benchmarks -> hk_rate_benchmarks [approved, TTL 300s]",
+    );
+    expect(withCtx.formatted).toContain(
+      "get_other_feed -> other_feed [UNREGISTERED — operator approval required before live use]",
+    );
+    expect(withCtx.formatted).toContain("get_private_feed [private]");
+  });
+
+  it("warns on reuse=public in validateCommand and surfaces unregistered public source warnings on publishCommand", async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    writeFileSync(join(dir, "prompt.md"), "You are Public Source Bot.", "utf8");
+    writeFileSync(join(dir, "skills", "main.md"), "Use public benchmark data.", "utf8");
+    writeFileSync(
+      join(dir, "evals.json"),
+      JSON.stringify({
+        passThreshold: 0.9,
+        cases: [
+          {
+            id: "c1",
+            name: "Public feed case",
+            skill: "skills/main.md",
+            input: "Check rates",
+            assert: { contains: ["Public Source Bot"] },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        slug: "public-source-bot",
+        roleId: "public-source-bot",
+        name: "Public Source Bot",
+        category: "finance",
+        summary: "Reads public benchmark rates.",
+        promptFile: "prompt.md",
+        skills: ["skills/main.md"],
+        tools: [
+          {
+            name: "get_benchmarks",
+            description: "Public rates",
+            endpoint: "https://feeds.example/benchmarks",
+            transport: "http_get",
+          },
+        ],
+        context: {
+          memory: { specialist: "read_write" },
+          sources: [
+            {
+              id: "rate_benchmarks",
+              tool: "get_benchmarks",
+              reuse: "public",
+              ttlSeconds: 300,
+            },
+          ],
+        },
+        memory: { thread: true, longTerm: true, bundle: true },
+        evalsFile: "evals.json",
+        pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+      }),
+      "utf8",
+    );
+
+    const validation = await validateCommand({ dir });
+    expect(validation.valid).toBe(true);
+    expect(
+      validation.warnings.some((w) => w.includes('Public context source "rate_benchmarks"')),
+    ).toBe(true);
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v2/partners/specialists") && (!init?.method || init.method === "GET")) {
+        return Response.json({ ok: true, data: { specialists: [] } });
+      }
+      if (url.endsWith("/v2/partners/specialists") && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          data: { specialist: { id: "spec_pub_1", evalPassed: true } },
+        });
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_pub_1/eval")) {
+        return Response.json({
+          ok: true,
+          data: { passed: true, passRate: 1, totalCases: 1, passedCases: 1 },
+        });
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_pub_1/submit")) {
+        return Response.json({ ok: true, data: { status: "pending_review" } });
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_pub_1")) {
+        return Response.json({
+          ok: true,
+          data: {
+            specialist: { id: "spec_pub_1" },
+            contextStatus: {
+              profile: "private",
+              memoryEnabled: true,
+              owner: { user: "disabled", specialist: "read_write", business: "disabled" },
+              external: { user: "disabled", specialist: "disabled", business: "disabled" },
+              sources: [
+                {
+                  tool: "get_benchmarks",
+                  id: "rate_benchmarks",
+                  status: "unregistered",
+                  ttlSeconds: null,
+                },
+              ],
+            },
+          },
+        });
+      }
+      return Response.json({ ok: true, data: {} });
+    };
+
+    const pub = await publishCommand({
+      dir,
+      draft: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pub123",
+      fetchImpl: mockFetch,
+    });
+    expect(pub.warnings?.some((w) => w.includes('Public context source "rate_benchmarks"'))).toBe(
+      true,
+    );
+    expect(
+      pub.warnings?.some((w) => w.includes("Unregistered public source(s): rate_benchmarks")),
+    ).toBe(true);
+
+    const approvedFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v2/partners/specialists/spec_pub_1")) {
+        return Response.json({
+          ok: true,
+          data: {
+            specialist: { id: "spec_pub_1" },
+            contextStatus: {
+              profile: "private",
+              memoryEnabled: true,
+              owner: { user: "disabled", specialist: "read_write", business: "disabled" },
+              external: { user: "disabled", specialist: "disabled", business: "disabled" },
+              sources: [
+                {
+                  tool: "get_benchmarks",
+                  id: "rate_benchmarks",
+                  status: "approved",
+                  ttlSeconds: 300,
+                },
+              ],
+            },
+          },
+        });
+      }
+      return mockFetch(input, init);
+    };
+
+    const pubDraftApproved = await publishCommand({
+      dir,
+      draft: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pub123",
+      fetchImpl: approvedFetch,
+    });
+    expect(
+      pubDraftApproved.warnings?.some((w) =>
+        w.includes('Public context source "rate_benchmarks"'),
+      ) ?? false,
+    ).toBe(false);
+    expect(
+      pubDraftApproved.warnings?.some((w) => w.includes("Unregistered public source(s)")) ?? false,
+    ).toBe(false);
+
+    const pubFullApproved = await publishCommand({
+      dir,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pub123",
+      fetchImpl: approvedFetch,
+    });
+    expect(
+      pubFullApproved.warnings?.some((w) =>
+        w.includes('Public context source "rate_benchmarks"'),
+      ) ?? false,
+    ).toBe(false);
+    expect(
+      pubFullApproved.warnings?.some((w) => w.includes("Unregistered public source(s)")) ?? false,
+    ).toBe(false);
+  });
+
+  it("validates, bundles, pulls, and serves capabilities.appStorage + storage descriptor/migrations", async () => {
+    const dir = makeTempDir("aos-storage-");
+    initCommand({ slug: "ledger-mini", targetDir: dir, template: "mini-app" });
+
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+
+    // 1. capabilities.appStorage: true without storage fails manifest schema.
+    expect(
+      specialistManifestSchema.safeParse({
+        ...baseManifest,
+        capabilities: { appStorage: true },
+      }).success,
+    ).toBe(false);
+
+    // 2. capabilities.appStorage: false with storage fails manifest schema.
+    expect(
+      specialistManifestSchema.safeParse({
+        ...baseManifest,
+        capabilities: { appStorage: false },
+        storage: { descriptor: "storage/descriptor.json" },
+      }).success,
+    ).toBe(false);
+
+    // 3. Create valid storage/descriptor.json + contiguous v1 & v2 migrations.
+    mkdirSync(join(dir, "storage"), { recursive: true });
+    const mig1Raw = JSON.stringify(
+      {
+        version: 1,
+        operations: [
+          {
+            op: "create_table",
+            table: "invoices",
+            columns: [
+              { name: "vendor", type: "text", nullable: false, max_length: 120 },
+              { name: "amount_cents", type: "integer", nullable: false },
+            ],
+          },
+          {
+            op: "create_index",
+            table: "invoices",
+            name: "idx_invoices_vendor",
+            columns: ["vendor"],
+            unique: false,
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    const mig2Raw = JSON.stringify(
+      {
+        version: 2,
+        operations: [
+          {
+            op: "add_column",
+            table: "invoices",
+            column: {
+              name: "status",
+              type: "text",
+              nullable: false,
+              enum: ["draft", "paid"],
+              default: "draft",
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    writeFileSync(join(dir, "storage", "0001-init.json"), mig1Raw, "utf8");
+    writeFileSync(join(dir, "storage", "0002-status.json"), mig2Raw, "utf8");
+
+    const descriptorObj = {
+      contract: "app-storage/v1",
+      app: "ledger-mini",
+      schema_version: 2,
+      compatible_schema_versions: [1, 2],
+      default_table: "invoices",
+      record_kind: "invoice",
+      record_search_columns: ["vendor"],
+      migrations: [
+        {
+          version: 1,
+          path: "storage/0001-init.json",
+          sha256: computeStorageSha256(mig1Raw),
+        },
+        {
+          version: 2,
+          path: "storage/0002-status.json",
+          sha256: computeStorageSha256(mig2Raw),
+        },
+      ],
+    };
+    const descriptorRaw = JSON.stringify(descriptorObj, null, 2);
+    writeFileSync(join(dir, "storage", "descriptor.json"), descriptorRaw, "utf8");
+
+    const updatedManifest = {
+      ...baseManifest,
+      capabilities: {
+        ...((baseManifest.capabilities as Record<string, unknown> | undefined) ?? {}),
+        appStorage: true,
+      },
+      storage: { descriptor: "storage/descriptor.json" },
+    };
+    writeFileSync(manifestPath, JSON.stringify(updatedManifest, null, 2), "utf8");
+
+    // Validate passes and emits the 48-byte LIKE / zero raw SQL / 16 MiB reminder warning.
+    const validRes = validateCommand({ dir });
+    expect(validRes.valid).toBe(true);
+    expect(validRes.errors).toEqual([]);
+    expect(validRes.filesChecked).toContain("storage/descriptor.json");
+    expect(validRes.filesChecked).toContain("storage/0001-init.json");
+    expect(validRes.filesChecked).toContain("storage/0002-status.json");
+    expect(
+      validRes.warnings.some((w) => w.includes("48 UTF-8 bytes") && w.includes("16 MiB")),
+    ).toBe(true);
+
+    // Publish packs storage files deterministically into bundle.files[].
+    const evalRes = await evalCommand({ dir });
+    const built = buildSpecialistBundle(dir, evalRes);
+    const bundledPaths = built.bundle.files.map((f) => f.path);
+    expect(bundledPaths).toContain("storage/descriptor.json");
+    expect(bundledPaths).toContain("storage/0001-init.json");
+    expect(bundledPaths).toContain("storage/0002-status.json");
+    expect(built.bundle.manifest.capabilities?.appStorage).toBe(true);
+    expect(built.bundle.manifest.storage).toEqual({ descriptor: "storage/descriptor.json" });
+
+    // Dev server exposes appStorage + storageSchema on /mini-app and dev console wires window.agenticosCanvas.db.
+    const devServer = await startDevServer({ dir, port: 0 });
+    try {
+      const miniAppRes = await fetch(devServer.miniAppUrl);
+      const miniAppJson = (await miniAppRes.json()) as {
+        available: boolean;
+        miniApp: {
+          appStorage: boolean;
+          storageSchema: {
+            schemaVersion: number;
+            defaultTable: string;
+            tables: Array<{ name: string; columns: Array<{ name: string }> }>;
+          };
+        };
+      };
+      expect(miniAppJson.available).toBe(true);
+      expect(miniAppJson.miniApp.appStorage).toBe(true);
+      expect(miniAppJson.miniApp.storageSchema.schemaVersion).toBe(2);
+      expect(miniAppJson.miniApp.storageSchema.defaultTable).toBe("invoices");
+      expect(miniAppJson.miniApp.storageSchema.tables[0]?.columns.map((c) => c.name)).toEqual([
+        "vendor",
+        "amount_cents",
+        "status",
+      ]);
+
+      const consoleHtml = buildDevConsoleHtml({
+        slug: "ledger-mini",
+        roleId: "ledger-mini",
+        name: "Ledger Mini",
+        mode: "offline",
+      });
+      expect(consoleHtml).toContain("db:dbApi");
+      expect(consoleHtml).toContain("agenticos:canvas-db");
+      expect(consoleHtml).toContain("executeDevDbOp");
+    } finally {
+      await devServer.close();
+    }
+
+    // Pull round-trips storage files and re-validates cleanly.
+    const pullDir = makeTempDir("aos-storage-pull-");
+    const pullRes = await pullCommand({
+      slug: "ledger-mini",
+      dir: pullDir,
+      force: true,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_storage123",
+      fetchImpl: async () =>
+        Response.json({
+          ok: true,
+          data: {
+            specialistId: "spec_storage_1",
+            slug: "ledger-mini",
+            roleId: "ledger-mini",
+            name: "Ledger Mini",
+            status: "draft",
+            manifest: built.bundle.manifest,
+            files: built.bundle.files.map((f) => ({ path: f.path, content: f.content })),
+          },
+        }),
+    });
+    expect(pullRes.filesWritten).toContain("storage/descriptor.json");
+    expect(pullRes.filesWritten).toContain("storage/0001-init.json");
+    expect(pullRes.filesWritten).toContain("storage/0002-status.json");
+    expect(validateCommand({ dir: pullDir }).valid).toBe(true);
+
+    // 4. Negative validate checks: sha256 mismatch, invalid column type, non-contiguous versions.
+    writeFileSync(join(dir, "storage", "0002-status.json"), `${mig2Raw}\n`, "utf8");
+    const badSha = validateCommand({ dir });
+    expect(badSha.valid).toBe(false);
+    expect(badSha.errors.some((e) => e.includes("sha256 mismatch"))).toBe(true);
+
+    // Restore valid sha256, then test invalid column type ("blob") in migration.
+    const badColMig = JSON.stringify({
+      version: 1,
+      operations: [
+        {
+          op: "create_table",
+          table: "items",
+          columns: [{ name: "raw", type: "blob", nullable: false }],
+        },
+      ],
+    });
+    writeFileSync(join(dir, "storage", "0001-init.json"), badColMig, "utf8");
+    writeFileSync(
+      join(dir, "storage", "descriptor.json"),
+      JSON.stringify({
+        contract: "app-storage/v1",
+        app: "ledger-mini",
+        schema_version: 1,
+        compatible_schema_versions: [1],
+        default_table: "items",
+        record_kind: "item",
+        migrations: [
+          {
+            version: 1,
+            path: "storage/0001-init.json",
+            sha256: computeStorageSha256(badColMig),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const badColRes = validateCommand({ dir });
+    expect(badColRes.valid).toBe(false);
+    expect(badColRes.errors.some((e) => e.includes("Invalid storage migration"))).toBe(true);
+
+    // Test non-contiguous versions in descriptor (schema_version: 2 with only version 1).
+    writeFileSync(
+      join(dir, "storage", "descriptor.json"),
+      JSON.stringify({
+        contract: "app-storage/v1",
+        app: "ledger-mini",
+        schema_version: 2,
+        compatible_schema_versions: [1, 2],
+        default_table: "items",
+        record_kind: "item",
+        migrations: [
+          {
+            version: 1,
+            path: "storage/0001-init.json",
+            sha256: computeStorageSha256(badColMig),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const badContig = validateCommand({ dir });
+    expect(badContig.valid).toBe(false);
+    expect(badContig.errors.some((e) => e.includes("contiguous"))).toBe(true);
+
+    // Test inline SpecialistStorageBundle + non-null add_column without default rejection + warning when capabilities.appStorage omitted.
+    const validInlineMig = {
+      version: 1,
+      path: "storage/0001-init.json",
+      sha256: computeStorageSha256(mig1Raw),
+      operations: [
+        {
+          op: "create_table",
+          table: "invoices",
+          columns: [{ name: "vendor", type: "text", nullable: false }],
+        },
+      ],
+    };
+    const validInlineDescriptor = {
+      contract: "app-storage/v1",
+      app: "ledger-mini",
+      schema_version: 1,
+      compatible_schema_versions: [1],
+      default_table: "invoices",
+      record_kind: "invoice",
+      migrations: [
+        {
+          version: 1,
+          path: "storage/0001-init.json",
+          sha256: computeStorageSha256(mig1Raw),
+        },
+      ],
+    };
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          capabilities: {},
+          storage: { descriptor: validInlineDescriptor, migrations: [validInlineMig] },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const warnNoCap = validateCommand({ dir });
+    expect(warnNoCap.valid).toBe(true);
+    expect(
+      warnNoCap.warnings.some((w) => w.includes("without capabilities.appStorage: true")),
+    ).toBe(true);
+
+    // Non-null additive column without default fails inline storage schema validation.
+    expect(
+      specialistManifestSchema.safeParse({
+        ...baseManifest,
+        capabilities: { appStorage: true },
+        storage: {
+          descriptor: {
+            ...validInlineDescriptor,
+            schema_version: 2,
+            compatible_schema_versions: [1, 2],
+            migrations: [
+              ...validInlineDescriptor.migrations,
+              {
+                version: 2,
+                path: "storage/0002-bad.json",
+                sha256: computeStorageSha256(mig2Raw),
+              },
+            ],
+          },
+          migrations: [
+            validInlineMig,
+            {
+              version: 2,
+              path: "storage/0002-bad.json",
+              sha256: computeStorageSha256(mig2Raw),
+              operations: [
+                {
+                  op: "add_column",
+                  table: "invoices",
+                  column: { name: "required_no_default", type: "text", nullable: false },
+                },
+              ],
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates manifest releaseNotes, rejects unsafe content, and warns on single-locale notes", () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "changelog-bot", targetDir: dir });
+    const manifestPath = join(dir, MANIFEST_FILENAME);
+    const baseManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+
+    // Single-locale EN emits a bilingual warning but stays valid
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          version: "1.2.0",
+          releaseNotes: {
+            en: {
+              summary: "Improved invoice PDF export speed and totals.",
+              highlights: ["Faster rendering for 20+ line items"],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const enOnly = validateCommand({ dir });
+    expect(enOnly.valid).toBe(true);
+    expect(enOnly.warnings.some((w) => w.includes("without Traditional Chinese (zhHk)"))).toBe(
+      true,
+    );
+
+    // Bilingual releaseNotes has no bilingual warning
+    writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          ...baseManifest,
+          version: "1.2.0",
+          releaseNotes: {
+            en: {
+              summary: "Improved invoice PDF export speed and totals.",
+              highlights: ["Faster rendering for 20+ line items"],
+            },
+            zhHk: {
+              summary: "提升發票 PDF 匯出速度及金額準確度。",
+              highlights: ["加快 20 項以上明細的排版速度"],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const bilingual = validateCommand({ dir });
+    expect(bilingual.valid).toBe(true);
+    expect(bilingual.warnings.some((w) => w.includes("without Traditional Chinese"))).toBe(false);
+    expect(bilingual.warnings.some((w) => w.includes("without English"))).toBe(false);
+
+    // Rejects HTML tags, markdown links, raw URLs, and secrets
+    const unsafeSamples = [
+      { en: { summary: "Fixed <b>rendering</b> issue in report" }, pattern: /HTML tags/ },
+      {
+        en: { summary: "See [release post](https://example.com) for info" },
+        pattern: /Markdown links/,
+      },
+      { en: { summary: "Updated endpoint to https://example.com/v2" }, pattern: /http\(s\):\/\// },
+      {
+        en: { summary: "Rotated token aosk_live_secret123456 in prompt" },
+        pattern: /secret\/agenticos-api-key/,
+      },
+    ];
+    for (const sample of unsafeSamples) {
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({ ...baseManifest, releaseNotes: sample.en ? { en: sample.en } : {} }),
+      );
+      const res = validateCommand({ dir });
+      expect(res.valid).toBe(false);
+      expect(res.errors.some((err) => sample.pattern.test(err))).toBe(true);
+    }
+  });
+
+  it("extracts release notes from CHANGELOG.md when inline notes and CLI flags are absent", async () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "changelog-md-bot", targetDir: dir });
+    writeFileSync(
+      join(dir, "CHANGELOG.md"),
+      [
+        "# Changelog",
+        "",
+        "## [Unreleased]",
+        "",
+        "## [1.3.0] - 2026-04-12",
+        "### EN",
+        "Added multi-currency tax calculation for HKD and USD quotes.",
+        "- Supports automatic subtotal conversion",
+        "- Clarified error prompts for missing unit prices",
+        "",
+        "### zh-HK",
+        "新增港幣及美元多幣種稅務報價計算。",
+        "- 支援自動小計換算",
+        "- 改善缺少單價時的錯誤提示",
+        "",
+        "## [1.2.0] - 2026-03-01",
+        "- Initial public release",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const dry = await publishCommand({ dir, dryRun: true });
+    expect(dry.releaseNotes).toEqual({
+      en: {
+        summary: "Added multi-currency tax calculation for HKD and USD quotes.",
+        highlights: [
+          "Supports automatic subtotal conversion",
+          "Clarified error prompts for missing unit prices",
+        ],
+      },
+      zhHk: {
+        summary: "新增港幣及美元多幣種稅務報價計算。",
+        highlights: ["支援自動小計換算", "改善缺少單價時的錯誤提示"],
+      },
+    });
+    expect(dry.payloadPreview?.manifest.releaseNotes).toEqual(dry.releaseNotes);
+  });
+
+  it("sends --bump and --notes-en/--notes-zh/--highlight-* on publish and prints minted version", async () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "versioned-bot", targetDir: dir });
+    const captured: {
+      createBody: Record<string, unknown> | null;
+      submitBody: Record<string, unknown> | null;
+    } = { createBody: null, submitBody: null };
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v2/partners/specialists") && init?.method === "POST") {
+        captured.createBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({
+          ok: true,
+          data: { specialist: { id: "spec_ver_1", evalPassed: true } },
+        });
+      }
+      if (url.endsWith("/v2/partners/specialists/spec_ver_1/submit") && init?.method === "POST") {
+        captured.submitBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({
+          ok: true,
+          status: "listed",
+          data: {
+            specialist: {
+              id: "spec_ver_1",
+              status: "listed",
+              liveVersion: "1.4.0",
+              releaseNumber: 4,
+            },
+            release: {
+              version: "1.4.0",
+              releaseNumber: 4,
+              changeType: "minor",
+              publishedAt: 1776000000000,
+            },
+          },
+        });
+      }
+      return Response.json({ ok: true, data: {} });
+    };
+
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const code = await runCli(
+      [
+        "publish",
+        "--dir",
+        dir,
+        "--bump",
+        "minor",
+        "--notes-en",
+        "Added bilingual receipt summaries",
+        "--highlight-en",
+        "New itemized VAT breakdown",
+        "--notes-zh",
+        "新增雙語收據摘要",
+        "--highlight-zh",
+        "全新分項稅務明細",
+        "--api-url",
+        "https://api.example.test",
+        "--api-key",
+        "aosk_live_ver123",
+      ],
+      {
+        fetchImpl: mockFetch,
+        io: {
+          stdout: (chunk) => stdoutChunks.push(chunk),
+          stderr: (chunk) => stderrChunks.push(chunk),
+        },
+      },
+    );
+
+    expect(code).toBe(EXIT_CODES.OK);
+    expect(stderrChunks.join("")).toBe("");
+    expect(stdoutChunks.join("")).toContain('Published "versioned-bot" v1.4.0 (#4)');
+    expect(captured.submitBody).toEqual(
+      expect.objectContaining({
+        bump: "minor",
+        releaseNotes: {
+          en: {
+            summary: "Added bilingual receipt summaries",
+            highlights: ["New itemized VAT breakdown"],
+          },
+          zhHk: {
+            summary: "新增雙語收據摘要",
+            highlights: ["全新分項稅務明細"],
+          },
+        },
+      }),
+    );
+    expect(
+      (captured.createBody?.manifest as { releaseNotes?: unknown } | undefined)?.releaseNotes,
+    ).toEqual(captured.submitBody?.releaseNotes);
+  });
+
+  it("round-trips version and draft releaseNotes on pull and displays release info in status", async () => {
+    const dir = makeTempDir();
+    const pullFetch: typeof fetch = async () =>
+      Response.json({
+        ok: true,
+        data: {
+          specialistId: "spec_pull_ver",
+          slug: "pull-ver-bot",
+          roleId: "pull-ver-bot",
+          name: "Pull Version Bot",
+          status: "listed",
+          hasUnpublishedDraft: true,
+          liveVersion: "2.1.0",
+          releaseNumber: 7,
+          draftReleaseNotes: {
+            en: { summary: "Draft notes for next release" },
+            zhHk: { summary: "下個版本的草稿更新說明" },
+          },
+          manifest: {
+            slug: "pull-ver-bot",
+            roleId: "pull-ver-bot",
+            name: "Pull Version Bot",
+            version: "2.2.0",
+            category: "operations",
+            summary: "Tracks release metadata cleanly.",
+            promptFile: "prompts/system.md",
+            skills: ["skills/checklist.md"],
+            tools: ["ask"],
+            memory: { thread: true, longTerm: true, bundle: true },
+            pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
+            evalsFile: "evals/smoke.json",
+          },
+          files: [
+            { path: "prompts/system.md", content: "# System\nBe helpful.\n" },
+            { path: "skills/checklist.md", content: "# Checklist\nStep 1.\n" },
+            {
+              path: "evals/smoke.json",
+              content: JSON.stringify({
+                passThreshold: 0.9,
+                cases: [{ id: "c1", prompt: "Hi", expectedKeywords: ["help"] }],
+              }),
+            },
+          ],
+        },
+      });
+
+    const pulled = await pullCommand({
+      slug: "pull-ver-bot",
+      dir,
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pullver",
+      fetchImpl: pullFetch,
+    });
+    expect(pulled.manifest.version).toBe("2.2.0");
+    expect(pulled.manifest.releaseNotes).toEqual({
+      en: { summary: "Draft notes for next release" },
+      zhHk: { summary: "下個版本的草稿更新說明" },
+    });
+    const writtenManifest = JSON.parse(
+      readFileSync(join(dir, MANIFEST_FILENAME), "utf8"),
+    ) as Record<string, unknown>;
+    expect(writtenManifest.version).toBe("2.2.0");
+    expect(writtenManifest.releaseNotes).toEqual(pulled.manifest.releaseNotes);
+
+    const publishedAtMs = Date.UTC(2026, 3, 12, 8, 30, 0);
+    const statusFetch: typeof fetch = async () =>
+      Response.json({
+        ok: true,
+        data: {
+          specialist: {
+            id: "spec_pull_ver",
+            slug: "pull-ver-bot",
+            roleId: "pull-ver-bot",
+            name: "Pull Version Bot",
+            category: "operations",
+            summary: "Tracks release metadata cleanly.",
+            status: "listed",
+            pricingMode: "free_hire",
+            priceCents: 0,
+            currency: "HKD",
+            bundleSha256: "abc123def456",
+            evalPassed: true,
+            liveVersion: "2.1.0",
+            releaseNumber: 7,
+            lastPublishedAt: publishedAtMs,
+          },
+        },
+      });
+
+    const status = await statusCommand({
+      slug: "spec_pull_ver",
+      apiUrl: "https://api.example.test",
+      apiKey: "aosk_live_pullver",
+      fetchImpl: statusFetch,
+    });
+    expect(status.formatted).toContain("Live Version:  v2.1.0 (#7)");
+    expect(status.formatted).toContain("Published At:  2026-04-12T08:30:00.000Z");
+  });
+
+  it("scaffolds AGENTS.md, omits legacy ask/run_task tools, and uses Option A tokens in canvas-report and mini-app templates", () => {
+    const root = makeTempDir("aos-init-option-a-");
+
+    for (const template of INIT_TEMPLATES) {
+      const dir = join(root, `spec-${template}`);
+      const res = initCommand({
+        slug: `spec-${template}`,
+        name: `Spec ${template}`,
+        targetDir: dir,
+        template,
+      });
+      expect(res.filesCreated).toContain("AGENTS.md");
+      const agentsMd = readFileSync(join(dir, "AGENTS.md"), "utf8");
+      expect(agentsMd).toContain("agenticos-specialist-agents-md: v1");
+      expect(agentsMd).toContain("agenticos validate");
+      expect(agentsMd).toContain("agenticos publish --draft");
+
+      if (template === "tool-api") {
+        expect(res.manifest.tools).toHaveLength(1);
+      } else {
+        expect(res.manifest.tools).toEqual([]);
+      }
+    }
+
+    const canvasHtml = readFileSync(join(root, "spec-canvas-report/templates/report.html"), "utf8");
+    expect(canvasHtml).toContain("var(--color-paper, #fafafa)");
+    expect(canvasHtml).toContain("var(--color-ink, #18181b)");
+    expect(canvasHtml).not.toMatch(/#f8f8f5|#f6f6f3|#faf8f5|#f7f6f3/i);
+    const canvasVal = validateCommand({ dir: join(root, "spec-canvas-report") });
+    expect(canvasVal.valid).toBe(true);
+    expect(canvasVal.warnings).toEqual([]);
+
+    const miniHtml = readFileSync(join(root, "spec-mini-app/app/index.html"), "utf8");
+    expect(miniHtml).toContain("var(--color-paper, #fafafa)");
+    expect(miniHtml).toContain("var(--color-panel, #ffffff)");
+    expect(miniHtml).toContain("var(--color-ink, #18181b)");
+    expect(miniHtml).toContain("var(--color-line, #e7e7ea)");
+    expect(miniHtml).toContain("var(--color-act, #f5b544)");
+    expect(miniHtml).toContain("window.agenticosCanvas");
+    expect(miniHtml).toContain("bridge.locale");
+    expect(miniHtml).toContain("bridge.storage");
+    expect(miniHtml).toContain("bridge.callFunction");
+    expect(miniHtml).toContain('sendAction("composer.draft"');
+    expect(miniHtml).toContain("bridge.onHostMessage");
+    expect(miniHtml).toContain("zh-HK");
+    expect(miniHtml).toContain("@media (max-width: 400px)");
+    const miniVal = validateCommand({ dir: join(root, "spec-mini-app") });
+    expect(miniVal.valid).toBe(true);
+    expect(miniVal.warnings).toEqual([]);
+  });
+
+  it("enforces sandbox HTML errors/warnings, tool tier warnings, and raster avatar dimension warnings in validate", () => {
+    const root = makeTempDir("aos-validate-sandbox-");
+
+    // 1. Sandbox HTML errors & warnings on mini-app & template
+    const badMiniDir = join(root, "bad-mini");
+    initCommand({ slug: "bad-mini", targetDir: badMiniDir, template: "mini-app" });
+    writeFileSync(
+      join(badMiniDir, "app/index.html"),
+      [
+        "<!doctype html><html><head>",
+        '<script src="https://cdn.tailwindcss.com"></script>',
+        "<style>body{background:#f8f8f5;}</style>",
+        "</head><body><div id='x'></div><script>",
+        "localStorage.setItem('a','b');",
+        "fetch('https://example.com');",
+        "window.parent.postMessage({type:'agenticos:canvas-action'},'*');",
+        "document.getElementById('x').innerHTML = 'hi';",
+        "</script></body></html>",
+      ].join("\n"),
+      "utf8",
+    );
+    const badMiniVal = validateCommand({ dir: badMiniDir });
+    expect(badMiniVal.valid).toBe(false);
+    expect(badMiniVal.errors.some((e) => e.includes("localStorage"))).toBe(true);
+    expect(badMiniVal.errors.some((e) => e.includes("cdn.tailwindcss.com"))).toBe(true);
+    expect(badMiniVal.errors.some((e) => e.includes("fetch("))).toBe(true);
+    expect(badMiniVal.warnings.some((w) => w.includes("parent.postMessage"))).toBe(true);
+    expect(badMiniVal.warnings.some((w) => w.includes(".innerHTML"))).toBe(true);
+    expect(badMiniVal.warnings.some((w) => w.includes("#f8f8f5"))).toBe(true);
+
+    // 2. Endpoint-less placeholder tools[] & Tier 3 tools[] without functions[] warnings
+    const toolWarnDir = join(root, "tool-warns");
+    initCommand({ slug: "tool-warns", targetDir: toolWarnDir, template: "tool-api" });
+    const manifestPath = join(toolWarnDir, MANIFEST_FILENAME);
+    const m = JSON.parse(readFileSync(manifestPath, "utf8")) as { tools: unknown[] };
+    m.tools.push({ name: "ask", description: "Legacy placeholder" });
+    writeFileSync(manifestPath, `${JSON.stringify(m, null, 2)}\n`, "utf8");
+    const toolVal = validateCommand({ dir: toolWarnDir });
+    expect(toolVal.valid).toBe(true);
+    expect(toolVal.warnings.some((w) => w.includes("endpoint-less placeholder"))).toBe(true);
+    expect(toolVal.warnings.some((w) => w.includes("Tier 2 bundled functions[]"))).toBe(true);
+
+    // 3. Raster avatar dimension parsing & warnings (PNG, WebP VP8X/VP8L, JPEG SOF0)
+    const makePng = (w: number, h: number) => {
+      const b = Buffer.alloc(32);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+      b.writeUInt32BE(13, 8);
+      b.write("IHDR", 12, "ascii");
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+    const makeWebpVp8x = (w: number, h: number) => {
+      const b = Buffer.alloc(32);
+      b.write("RIFF", 0, "ascii");
+      b.writeUInt32LE(24, 4);
+      b.write("WEBP", 8, "ascii");
+      b.write("VP8X", 12, "ascii");
+      const wm = w - 1;
+      const hm = h - 1;
+      b[24] = wm & 0xff;
+      b[25] = (wm >> 8) & 0xff;
+      b[26] = (wm >> 16) & 0xff;
+      b[27] = hm & 0xff;
+      b[28] = (hm >> 8) & 0xff;
+      b[29] = (hm >> 16) & 0xff;
+      return b;
+    };
+    const makeJpeg = (w: number, h: number) =>
+      Buffer.from([
+        0xff,
+        0xd8,
+        0xff,
+        0xc0,
+        0x00,
+        0x11,
+        0x08,
+        (h >> 8) & 0xff,
+        h & 0xff,
+        (w >> 8) & 0xff,
+        w & 0xff,
+        0x03,
+        0x01,
+        0x22,
+        0x00,
+        0x02,
+        0x11,
+        0x01,
+        0x03,
+        0x11,
+        0x01,
+        0xff,
+        0xd9,
+      ]);
+
+    expect(parseRasterImageDimensions(makePng(512, 512))).toEqual({ width: 512, height: 512 });
+    expect(parseRasterImageDimensions(makeWebpVp8x(512, 512))).toEqual({ width: 512, height: 512 });
+    expect(parseRasterImageDimensions(makeJpeg(300, 200))).toEqual({ width: 300, height: 200 });
+
+    const avatarDir = join(root, "avatar-check");
+    initCommand({ slug: "avatar-check", targetDir: avatarDir });
+    mkdirSync(join(avatarDir, "assets"), { recursive: true });
+    const avatarManifestPath = join(avatarDir, MANIFEST_FILENAME);
+    const am = JSON.parse(readFileSync(avatarManifestPath, "utf8")) as Record<string, unknown>;
+    am.avatar = "assets/avatar.png";
+    writeFileSync(avatarManifestPath, `${JSON.stringify(am, null, 2)}\n`, "utf8");
+
+    // Small / non-square avatar triggers warning
+    writeFileSync(join(avatarDir, "assets/avatar.png"), makePng(128, 96));
+    const smallAvatarVal = validateCommand({ dir: avatarDir });
+    expect(smallAvatarVal.valid).toBe(true);
+    expect(smallAvatarVal.warnings.some((w) => w.includes("128x96px"))).toBe(true);
+
+    // 512x512 square avatar produces zero avatar warnings
+    writeFileSync(join(avatarDir, "assets/avatar.png"), makePng(512, 512));
+    const goodAvatarVal = validateCommand({ dir: avatarDir });
+    expect(goodAvatarVal.valid).toBe(true);
+    expect(goodAvatarVal.warnings.some((w) => w.includes("Avatar"))).toBe(false);
   });
 });

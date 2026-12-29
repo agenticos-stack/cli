@@ -191,6 +191,11 @@ const PROSE_FIELD_KEYS = new Set([
   "error",
   "text",
   "judgeReason",
+  "highlights",
+  "summaryEn",
+  "summaryZhHk",
+  "highlightsEn",
+  "highlightsZhHk",
 ]);
 
 const STRICT_OPACITY_RULE_IDS = new Set([

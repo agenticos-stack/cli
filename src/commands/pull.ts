@@ -11,6 +11,7 @@ import {
   resolveManifestPath,
   safeRelativePathSchema,
   specialistManifestSchema,
+  specialistReleaseNotesSchema,
   type SpecialistManifest,
 } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
@@ -40,6 +41,10 @@ const bundleExportResponseSchema = z.object({
   name: z.string().min(1),
   status: z.string().min(1),
   hasUnpublishedDraft: z.boolean().optional(),
+  liveVersion: z.string().nullable().optional(),
+  releaseNumber: z.number().int().positive().nullable().optional(),
+  lastPublishedAt: z.number().int().positive().nullable().optional(),
+  draftReleaseNotes: specialistReleaseNotesSchema.nullable().optional(),
   avatar: bundleExportAvatarSchema.nullable().optional(),
   miniAppAssets: z.array(bundleExportMiniAppAssetSchema).optional(),
   manifest: specialistManifestSchema,
@@ -212,8 +217,19 @@ export async function pullCommand(options: PullCommandOptions): Promise<PullComm
     pathRemap.set(parsed.manifest.evalsFile, targetEvalsFile);
   }
 
+  const liveVersionFallback =
+    !parsed.manifest.version &&
+    typeof parsed.liveVersion === "string" &&
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(parsed.liveVersion.trim())
+      ? parsed.liveVersion.trim()
+      : undefined;
+
   const manifestToWrite: SpecialistManifest = {
     ...parsed.manifest,
+    ...(liveVersionFallback ? { version: liveVersionFallback } : {}),
+    ...(!parsed.manifest.releaseNotes && parsed.draftReleaseNotes
+      ? { releaseNotes: parsed.draftReleaseNotes }
+      : {}),
     promptFile: targetPromptFile,
     evalsFile: targetEvalsFile,
   };

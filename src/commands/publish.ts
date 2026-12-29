@@ -6,9 +6,13 @@ import {
   detectRasterAvatar,
   locateManifest,
   readContainedBinaryFile,
+  SPECIALIST_RELEASE_BUMPS,
   verifyMiniAppAssetFile,
   type SpecialistManifest,
+  type SpecialistReleaseBump,
+  type SpecialistReleaseNotes,
 } from "../manifest.js";
+import { resolvePublishReleaseNotes } from "../release-notes.js";
 import { assertNoInternalCostLeak } from "../security.js";
 import { loadSpecialistBundle, withCompiledFunctionEntries } from "../specialist-runtime.js";
 import {
@@ -50,6 +54,12 @@ export type PublishCommandOptions = ConfigLocationOptions & {
   draft?: boolean | undefined;
   live?: boolean | undefined;
   judge?: boolean | undefined;
+  bump?: SpecialistReleaseBump | undefined;
+  notesEn?: string | undefined;
+  notesZh?: string | undefined;
+  highlightsEn?: readonly string[] | undefined;
+  highlightsZh?: readonly string[] | undefined;
+  releaseNotes?: SpecialistReleaseNotes | undefined;
   apiUrl?: string | undefined;
   apiKey?: string | undefined;
   threshold?: number | undefined;
@@ -69,6 +79,11 @@ export type PublishCommandResult = {
   specialistId?: string | undefined;
   submissionId?: string | undefined;
   status: string;
+  version?: string | undefined;
+  releaseNumber?: number | undefined;
+  changeType?: string | undefined;
+  bump?: SpecialistReleaseBump | undefined;
+  releaseNotes?: SpecialistReleaseNotes | undefined;
   previewUrl?: string | undefined;
   warnings?: string[] | undefined;
   evalSummary: SpecialistBundlePayload["evalSummary"];
@@ -92,18 +107,37 @@ const createSpecialistResponseSchema = z.object({
     .optional(),
 });
 
+const submittedReleaseSchema = z.object({
+  version: z.string().min(1).optional(),
+  releaseNumber: z.number().int().positive().optional(),
+  changeType: z.string().min(1).optional(),
+  publishedAt: z.number().int().positive().optional(),
+});
+
 const submitSpecialistResponseSchema = z.object({
   status: z.string().min(1).optional(),
   submissionId: z.string().min(1).optional(),
   id: z.string().min(1).optional(),
+  version: z.string().min(1).nullable().optional(),
+  releaseNumber: z.number().int().positive().nullable().optional(),
+  release: submittedReleaseSchema.nullable().optional(),
   data: z
     .object({
       specialist: z
         .object({
           id: z.string().min(1).optional(),
           status: z.string().min(1).optional(),
+          version: z.string().min(1).nullable().optional(),
+          liveVersion: z.string().min(1).nullable().optional(),
+          currentVersion: z.string().min(1).nullable().optional(),
+          releaseNumber: z.number().int().positive().nullable().optional(),
+          currentReleaseNumber: z.number().int().positive().nullable().optional(),
+          lastPublishedAt: z.number().int().positive().nullable().optional(),
         })
         .optional(),
+      release: submittedReleaseSchema.nullable().optional(),
+      version: z.string().min(1).nullable().optional(),
+      releaseNumber: z.number().int().positive().nullable().optional(),
     })
     .optional(),
 });
@@ -139,6 +173,7 @@ async function formatApiHttpError(response: Response, fallback: string): Promise
 export function buildSpecialistBundle(
   dir: string | undefined,
   evalResult: EvalCommandResult & { skippedLocal?: boolean | undefined },
+  options?: { releaseNotes?: SpecialistReleaseNotes | undefined },
 ): {
   bundle: SpecialistBundlePayload;
   canonicalJson: string;
@@ -172,6 +207,7 @@ export function buildSpecialistBundle(
     ...loaded.templates.map((tpl) => ({ path: tpl.path, content: tpl.content })),
     ...loaded.functions.map((fn) => ({ path: fn.entry, content: fn.content })),
     ...(loaded.miniApp ? [{ path: loaded.miniApp.entry, content: loaded.miniApp.content }] : []),
+    ...(loaded.storage?.files ?? []),
     { path: loaded.manifest.evalsFile, content: loaded.evalsContent },
   ];
 
@@ -194,9 +230,14 @@ export function buildSpecialistBundle(
     });
   }
 
+  const manifestWithCompiled = withCompiledFunctionEntries(loaded.manifest);
+  const effectiveManifest: SpecialistManifest = options?.releaseNotes
+    ? { ...manifestWithCompiled, releaseNotes: options.releaseNotes }
+    : manifestWithCompiled;
+
   const payload: SpecialistBundlePayload = {
     schemaVersion: 1,
-    manifest: withCompiledFunctionEntries(loaded.manifest),
+    manifest: effectiveManifest,
     files,
     evalSummary: {
       passed: true,
@@ -228,6 +269,16 @@ export function buildSpecialistBundle(
 export async function publishCommand(
   options: PublishCommandOptions = {},
 ): Promise<PublishCommandResult> {
+  if (
+    options.bump !== undefined &&
+    !(SPECIALIST_RELEASE_BUMPS as readonly string[]).includes(options.bump)
+  ) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      `Invalid --bump "${String(options.bump)}". Expected ${SPECIALIST_RELEASE_BUMPS.join(", ")}.`,
+    );
+  }
+
   const validation = validateCommand({ dir: options.dir });
   if (!validation.valid || !validation.manifest) {
     const details = [
@@ -242,6 +293,17 @@ export async function publishCommand(
       { errors: validation.errors, findings: validation.findings },
     );
   }
+
+  const resolvedNotes = resolvePublishReleaseNotes({
+    rootDir: validation.rootDir,
+    manifest: validation.manifest,
+    releaseNotes: options.releaseNotes,
+    notesEn: options.notesEn,
+    notesZh: options.notesZh,
+    highlightsEn: options.highlightsEn,
+    highlightsZh: options.highlightsZh,
+  });
+  const effectiveReleaseNotes = resolvedNotes.releaseNotes;
 
   const skipLocalDummyEval = Boolean(options.live || options.draft) && !options.evaluator;
   let evalResult: EvalCommandResult & { skippedLocal?: boolean | undefined };
@@ -283,8 +345,21 @@ export async function publishCommand(
     }
   }
 
-  const { bundle, bundleSha256, totalBytes } = buildSpecialistBundle(options.dir, evalResult);
-  const warningsField = validation.warnings.length > 0 ? { warnings: validation.warnings } : {};
+  const { bundle, bundleSha256, totalBytes } = buildSpecialistBundle(
+    options.dir,
+    evalResult,
+    effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : undefined,
+  );
+  const warnings = [...validation.warnings];
+  if (resolvedNotes.source !== "manifest") {
+    for (const warning of resolvedNotes.warnings) {
+      if (!warnings.includes(warning)) warnings.push(warning);
+    }
+  }
+  const declaresPublicSource = (bundle.manifest.context?.sources ?? []).some(
+    (s) => s.reuse === "public",
+  );
+  const buildWarningsField = () => (warnings.length > 0 ? { warnings } : {});
 
   if (options.dryRun) {
     return {
@@ -295,7 +370,9 @@ export async function publishCommand(
       fileCount: bundle.files.length,
       totalBytes,
       status: "dry_run",
-      ...warningsField,
+      ...(options.bump ? { bump: options.bump } : {}),
+      ...(effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : {}),
+      ...buildWarningsField(),
       evalSummary: bundle.evalSummary,
       payloadPreview: bundle,
     };
@@ -331,6 +408,8 @@ export async function publishCommand(
       },
       evalSummary: bundle.evalSummary,
       ...(options.draft ? { draft: true } : {}),
+      ...(options.bump ? { bump: options.bump } : {}),
+      ...(effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : {}),
     }),
   });
   if (!createResponse.ok) {
@@ -444,7 +523,66 @@ export async function publishCommand(
 
   const previewUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(bundle.manifest.roleId)}`;
 
+  const reconcilePublicSourceWarnings = async () => {
+    if (!declaresPublicSource) return;
+    try {
+      const statusRes = await fetchFn(
+        `${apiUrl}/v2/partners/specialists/${encodeURIComponent(specialistId)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            Accept: "application/json",
+          },
+        },
+      );
+      if (!statusRes.ok) return;
+      const body = (await statusRes.json()) as {
+        data?: { contextStatus?: { sources?: unknown } };
+        contextStatus?: { sources?: unknown };
+      };
+      const sources = body.data?.contextStatus?.sources ?? body.contextStatus?.sources;
+      if (!Array.isArray(sources)) return;
+      const approvedIds = new Set(
+        sources
+          .filter(
+            (entry): entry is { id?: string | null; status?: string } =>
+              Boolean(entry && typeof entry === "object") &&
+              (entry as { status?: unknown }).status === "approved",
+          )
+          .map((entry) => entry.id)
+          .filter((value): value is string => typeof value === "string" && value.length > 0),
+      );
+      if (approvedIds.size > 0) {
+        for (let idx = warnings.length - 1; idx >= 0; idx -= 1) {
+          const msg = warnings[idx]!;
+          if (!msg.includes("requires operator approval before runtime use")) continue;
+          const isApproved = [...approvedIds].some((id) =>
+            msg.startsWith(`Public context source "${id}" `),
+          );
+          if (isApproved) warnings.splice(idx, 1);
+        }
+      }
+      const unregisteredIds = sources
+        .filter(
+          (entry): entry is { id?: string | null; tool?: string; status?: string } =>
+            Boolean(entry && typeof entry === "object") &&
+            (entry as { status?: unknown }).status === "unregistered",
+        )
+        .map((entry) => entry.id || entry.tool)
+        .filter((value): value is string => typeof value === "string" && value.length > 0);
+      if (unregisteredIds.length > 0) {
+        warnings.push(
+          `Unregistered public source(s): ${unregisteredIds.join(", ")}. Runtime calls will fail closed until approved by an operator.`,
+        );
+      }
+    } catch {
+      // Tolerate older API servers or transient read errors during advisory warning check.
+    }
+  };
+
   if (options.draft) {
+    await reconcilePublicSourceWarnings();
     return {
       dryRun: false,
       draft: true,
@@ -455,8 +593,10 @@ export async function publishCommand(
       totalBytes,
       specialistId,
       status: "draft",
+      ...(options.bump ? { bump: options.bump } : {}),
+      ...(effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : {}),
       previewUrl,
-      ...warningsField,
+      ...buildWarningsField(),
       evalSummary: bundle.evalSummary,
     };
   }
@@ -545,7 +685,11 @@ export async function publishCommand(
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({ bundleSha256 }),
+      body: JSON.stringify({
+        bundleSha256,
+        ...(options.bump ? { bump: options.bump } : {}),
+        ...(effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : {}),
+      }),
     },
   );
   if (!submitResponse.ok) {
@@ -565,6 +709,26 @@ export async function publishCommand(
   const submitted = submitSpecialistResponseSchema.parse(await submitResponse.json());
   const submissionId = submitted.submissionId ?? submitted.id ?? submitted.data?.specialist?.id;
   const finalStatus = submitted.status ?? submitted.data?.specialist?.status ?? "submitted";
+  const mintedVersion =
+    submitted.data?.release?.version ??
+    submitted.release?.version ??
+    submitted.data?.version ??
+    submitted.version ??
+    submitted.data?.specialist?.liveVersion ??
+    submitted.data?.specialist?.currentVersion ??
+    submitted.data?.specialist?.version ??
+    undefined;
+  const mintedReleaseNumber =
+    submitted.data?.release?.releaseNumber ??
+    submitted.release?.releaseNumber ??
+    submitted.data?.releaseNumber ??
+    submitted.releaseNumber ??
+    submitted.data?.specialist?.releaseNumber ??
+    submitted.data?.specialist?.currentReleaseNumber ??
+    undefined;
+  const mintedChangeType =
+    submitted.data?.release?.changeType ?? submitted.release?.changeType ?? undefined;
+  await reconcilePublicSourceWarnings();
   return {
     dryRun: false,
     slug: bundle.manifest.slug,
@@ -575,8 +739,13 @@ export async function publishCommand(
     specialistId,
     ...(submissionId ? { submissionId } : {}),
     status: finalStatus,
+    ...(mintedVersion ? { version: mintedVersion } : {}),
+    ...(mintedReleaseNumber !== undefined ? { releaseNumber: mintedReleaseNumber } : {}),
+    ...(mintedChangeType ? { changeType: mintedChangeType } : {}),
+    ...(options.bump ? { bump: options.bump } : {}),
+    ...(effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : {}),
     previewUrl,
-    ...warningsField,
+    ...buildWarningsField(),
     evalSummary: finalEvalSummary,
   };
 }

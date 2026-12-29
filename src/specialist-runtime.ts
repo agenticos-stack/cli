@@ -1,3 +1,4 @@
+import { CliError, EXIT_CODES } from "./errors.js";
 import {
   loadManifest,
   readContainedBinaryFile,
@@ -7,6 +8,7 @@ import {
   type SpecialistManifest,
 } from "./manifest.js";
 import { bundlePartnerFunction } from "./function-bundler.js";
+import { resolveSpecialistStorage, type LoadedStorageBundleFiles } from "./storage.js";
 import { resolveCompiledFunctionEntry } from "./ts-function.js";
 
 /** Loaded skill file attached to a specialist bundle. */
@@ -24,6 +26,8 @@ export type LoadedFunctionFile = {
   sourceEntry?: string | undefined;
   parameters?: Record<string, unknown> | undefined;
   allowedHosts?: string[] | undefined;
+  readOnly?: boolean | undefined;
+  threadState?: boolean | undefined;
   billing?: SpecialistFunctionBilling | undefined;
   content: string;
   transpiled?: boolean | undefined;
@@ -73,6 +77,7 @@ export type LoadedSpecialistBundle = {
   templates: LoadedSkillFile[];
   functions: LoadedFunctionFile[];
   miniApp?: LoadedMiniAppFile | undefined;
+  storage?: LoadedStorageBundleFiles | undefined;
   evalsContent: string;
 };
 
@@ -123,6 +128,8 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
       sourceEntry: bundled.sourceEntry,
       ...(fn.parameters ? { parameters: fn.parameters } : {}),
       ...(fn.allowedHosts && fn.allowedHosts.length > 0 ? { allowedHosts: fn.allowedHosts } : {}),
+      ...(fn.readOnly !== undefined ? { readOnly: fn.readOnly } : {}),
+      ...(fn.threadState !== undefined ? { threadState: fn.threadState } : {}),
       ...(fn.billing ? { billing: fn.billing } : {}),
       content: bundled.code,
       transpiled: bundled.transpiled,
@@ -160,6 +167,27 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
         ...(miniAppAssets.length > 0 ? { assets: miniAppAssets } : {}),
       }
     : undefined;
+  let storage: LoadedStorageBundleFiles | undefined;
+  if (loaded.manifest.storage) {
+    const storageReadErrors: string[] = [];
+    const resolved = resolveSpecialistStorage(loaded.manifest.storage, (relPath, label) => {
+      try {
+        return readContainedRegularFile(loaded.rootDir, relPath, label);
+      } catch (error) {
+        storageReadErrors.push(error instanceof Error ? error.message : String(error));
+        return null;
+      }
+    });
+    const allErrors = [...storageReadErrors, ...resolved.errors];
+    if (allErrors.length > 0 || !resolved.bundle) {
+      throw new CliError(
+        EXIT_CODES.VALIDATION_ERROR,
+        `Invalid specialist storage configuration:\n  - ${allErrors.join("\n  - ")}`,
+      );
+    }
+    storage = { bundle: resolved.bundle, files: resolved.files };
+  }
+
   const evalsContent = readContainedRegularFile(
     loaded.rootDir,
     loaded.manifest.evalsFile,
@@ -177,6 +205,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     templates,
     functions,
     ...(miniApp ? { miniApp } : {}),
+    ...(storage ? { storage } : {}),
     evalsContent,
   };
 }
@@ -216,7 +245,9 @@ export function generateLocalSpecialistReply(
 
   const activeSkills = selectedSkills.length > 0 ? selectedSkills : bundle.skills;
   const checklist = activeSkills.flatMap((skill) => extractChecklistLines(skill.content, 3));
-  const knowledgeFacts = bundle.knowledge.flatMap((kb) => extractChecklistLines(kb.content, 2));
+  const knowledgeFacts = bundle.manifest.memory.bundle
+    ? bundle.knowledge.flatMap((kb) => extractChecklistLines(kb.content, 2))
+    : [];
   const promptRules = extractChecklistLines(bundle.promptContent, 3);
   const steps = checklist.length > 0 ? checklist : promptRules;
 

@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "nod
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { CliError, EXIT_CODES } from "./errors.js";
+import { specialistStorageManifestSchema } from "./storage.js";
 
 /** Canonical specialist manifest filename expected in a specialist directory. */
 export const MANIFEST_FILENAME = "agenticos.specialist.json";
@@ -250,22 +251,29 @@ export const specialistToolSchema = z.union([
 export type SpecialistTool = z.infer<typeof specialistToolSchema>;
 
 /** Sandboxed V8 isolate JS/MJS/TS function declaration (zero direct network; optional host-pinned ctx.fetch). */
-export const specialistFunctionSchema = z.strictObject({
-  name: z
-    .string()
-    .trim()
-    .min(1)
-    .max(64)
-    .regex(/^[a-zA-Z0-9_-]{1,64}$/, "Function name must be alphanumeric, '_' or '-'"),
-  description: z.string().trim().min(1).max(300),
-  entry: safeRelativePathSchema.refine(
-    (value) => /^functions\/[a-zA-Z0-9._/-]+\.(?:js|mjs|ts|mts)$/.test(value),
-    "Function entry must be a .js, .mjs, .ts, or .mts file under functions/",
-  ),
-  parameters: z.record(z.string(), z.unknown()).optional(),
-  allowedHosts: z.array(z.string().trim().min(1).max(255)).max(4).optional(),
-  billing: specialistFunctionBillingSchema.optional(),
-});
+export const specialistFunctionSchema = z
+  .strictObject({
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[a-zA-Z0-9_-]{1,64}$/, "Function name must be alphanumeric, '_' or '-'"),
+    description: z.string().trim().min(1).max(300),
+    entry: safeRelativePathSchema.refine(
+      (value) => /^functions\/[a-zA-Z0-9._/-]+\.(?:js|mjs|ts|mts)$/.test(value),
+      "Function entry must be a .js, .mjs, .ts, or .mts file under functions/",
+    ),
+    parameters: z.record(z.string(), z.unknown()).optional(),
+    allowedHosts: z.array(z.string().trim().min(1).max(255)).max(4).optional(),
+    readOnly: z.boolean().optional(),
+    threadState: z.boolean().optional(),
+    billing: specialistFunctionBillingSchema.optional(),
+  })
+  .refine((fn) => !fn.threadState || !fn.allowedHosts?.length, {
+    message: "threadState functions cannot declare allowedHosts",
+    path: ["threadState"],
+  });
 export type SpecialistFunction = z.infer<typeof specialistFunctionSchema>;
 
 /** Max UTF-8 byte size for a self-contained bundled Mini-App HTML file (200 KiB). */
@@ -372,8 +380,25 @@ export type SpecialistMemory = z.infer<typeof specialistMemorySchema>;
 
 /** Built-in runtime capability toggles for a specialist manifest. */
 export const specialistCapabilitiesSchema = z.strictObject({
+  teamMembers: z
+    .union([
+      z.boolean(),
+      z
+        .array(
+          z
+            .string()
+            .min(1)
+            .max(160)
+            .regex(/^[a-zA-Z0-9_-]+$/)
+            .refine((id) => id !== "nova"),
+        )
+        .max(100)
+        .refine((ids) => new Set(ids).size === ids.length, "Choose each specialist only once."),
+    ])
+    .optional(),
   memory: z.boolean().optional(),
   webBrowsing: z.boolean().optional(),
+  codeMode: z.boolean().optional(),
   interactiveCanvas: z.boolean().optional(),
   actionCards: z.boolean().optional(),
   audioCapture: z.boolean().optional(),
@@ -389,6 +414,8 @@ export const specialistCapabilitiesSchema = z.strictObject({
   analytics: z.boolean().optional(),
   productCards: z.boolean().optional(),
   structuredRecords: z.boolean().optional(),
+  appStorage: z.boolean().optional(),
+  videoEditor: z.boolean().optional(),
   customSkills: z.boolean().optional(),
   connectors: z
     .array(
@@ -626,6 +653,28 @@ function isPublicPublisherUrl(raw: string): boolean {
   return true;
 }
 
+export const SPECIALIST_RELEASE_BUMPS = ["patch", "minor", "major"] as const;
+export type SpecialistReleaseBump = (typeof SPECIALIST_RELEASE_BUMPS)[number];
+
+/** Localized release notes for a specialist version (en or zhHk). */
+export const specialistReleaseLocaleNotesSchema = z.strictObject({
+  summary: z.string().trim().min(4).max(240),
+  highlights: z.array(z.string().trim().min(2).max(180)).max(6).optional(),
+});
+export type SpecialistReleaseLocaleNotes = z.infer<typeof specialistReleaseLocaleNotesSchema>;
+
+/** Bilingual release notes schema mirroring the public specialist release contract. */
+export const specialistReleaseNotesSchema = z
+  .strictObject({
+    en: specialistReleaseLocaleNotesSchema.optional(),
+    zhHk: specialistReleaseLocaleNotesSchema.optional(),
+  })
+  .refine(
+    (value) => Boolean(value.en || value.zhHk),
+    "Provide release notes in English (en) or Traditional Chinese (zhHk).",
+  );
+export type SpecialistReleaseNotes = z.infer<typeof specialistReleaseNotesSchema>;
+
 /** Zod schema for `agenticos.specialist.json`. */
 export const specialistManifestSchema = z
   .strictObject({
@@ -646,6 +695,7 @@ export const specialistManifestSchema = z
       .string()
       .regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, "version must be MAJOR.MINOR.PATCH")
       .optional(),
+    releaseNotes: specialistReleaseNotesSchema.optional(),
     category: z.string().trim().min(1).max(64),
     look: z.enum(SPECIALIST_LOOKS).optional(),
     avatar: safeRelativePathSchema.optional(),
@@ -678,6 +728,7 @@ export const specialistManifestSchema = z
     tools: z.array(specialistToolSchema),
     functions: z.array(specialistFunctionSchema).max(8).optional(),
     miniApp: specialistMiniAppSchema.optional(),
+    storage: specialistStorageManifestSchema.optional(),
     hostActions: hostActions.optional(),
     preferredModel: z.string().trim().min(1).max(160).optional(),
     modelMode: z.enum(["default", "pinned"]).optional(),
@@ -687,6 +738,20 @@ export const specialistManifestSchema = z
     capabilities: specialistCapabilitiesSchema.optional(),
     canvas: specialistCanvasSchema.optional(),
     imageReview: specialistImageReviewSchema.optional(),
+    videoStockManifestUrl: z
+      .string()
+      .trim()
+      .url()
+      .max(2048)
+      .refine((v) => v.startsWith("https://"), "videoStockManifestUrl must use https://")
+      .optional(),
+    videoPrompts: z
+      .strictObject({
+        edit: z.string().trim().min(1).max(4000).optional(),
+        direct: z.string().trim().min(1).max(4000).optional(),
+        proofread: z.string().trim().min(1).max(4000).optional(),
+      })
+      .optional(),
     starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
     listing: specialistListingSchema.optional(),
     locales: z
@@ -715,6 +780,13 @@ export const specialistManifestSchema = z
     evalsFile: safeRelativePathSchema,
   })
   .superRefine((manifest, ctx) => {
+    const team = manifest.capabilities?.teamMembers;
+    if (Array.isArray(team) && team.includes(manifest.roleId))
+      ctx.addIssue({
+        code: "custom",
+        path: ["capabilities", "teamMembers"],
+        message: "A specialist cannot ask itself for help.",
+      });
     for (const [index, source] of (manifest.context?.sources ?? []).entries()) {
       const matches = manifest.tools.filter(
         (tool) => (typeof tool === "string" ? tool : tool.name) === source.tool,
@@ -741,6 +813,21 @@ export const specialistManifestSchema = z
           message: "Public source requires an unbilled HTTP GET tool without confirmation",
         });
       }
+    }
+    if (manifest.capabilities?.appStorage === true && manifest.storage === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["storage"],
+        message:
+          'capabilities.appStorage requires a "storage" declaration (e.g. { "descriptor": "storage/descriptor.json" })',
+      });
+    }
+    if (manifest.capabilities?.appStorage === false && manifest.storage !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["capabilities", "appStorage"],
+        message: "storage cannot be declared when capabilities.appStorage is explicitly false",
+      });
     }
     const required = manifest.imageReview?.requiredSkill;
     if (required === undefined) return;
