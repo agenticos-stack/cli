@@ -6,6 +6,7 @@ Official Partner Developer CLI (`agenticos`) for building, validating, testing, 
 - **Binary:** `agenticos`
 - **Runtime:** Node.js `>=20.0.0`
 - **Developer Portal:** [developers.agenticos.hk](https://developers.agenticos.hk)
+- **Testing:** [Private draft invitations](#private-draft-invitations)
 
 ## Quickstart
 
@@ -490,6 +491,56 @@ agenticos publish --dir ./hk-grant-advisor
 - `--threshold <0..1>` — Override eval pass threshold for the publish gate
 - `--api-url <url>` — Override Partner API base URL
 - `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
+
+---
+
+### Private draft invitations
+
+From your specialist project, sign in and save the draft without submitting it for review.
+By default, testers sign in to Chat and use their own credits.
+
+```bash
+agenticos login
+agenticos publish --draft
+agenticos preview create --label "Review" --expires 7d
+```
+
+**No signup:** with CLI 0.13.0 or newer and an active, email-verified partner
+account, use `--guest` instead. This example gives three visitors a combined
+20 messages and 10,000 preview tokens for up to 24 hours:
+
+```bash
+agenticos preview create --guest --label "Client review" --expires 24h \
+  --max-testers 3 --max-messages 20 --trial-tokens 10000
+```
+
+Copy the **entire original URL**, including the part after `#`. Anyone with
+the guest link can use it. Chat removes the secret from the address bar on
+open. The full URL is returned only at creation, including in `--json` output.
+Keep it out of logs and tickets. If lost or exposed, list the links, revoke
+the old ID, then create another. Add `--slug <slug>` outside the project folder.
+
+```bash
+agenticos preview list
+agenticos preview revoke <link-id>
+```
+
+Guests can try only this saved specialist. Bundled knowledge and functions
+are available, but not external tools, credentials, account memory or other
+conversations. Saving a changed draft invalidates its guest links.
+
+| Guest creation option | Default | Allowed |
+| --- | ---: | --- |
+| `--expires` | 7d | 1h–168h |
+| `--max-testers` | 5 | 1–100 |
+| `--max-messages` | 100 | 1–1,000 |
+| `--trial-tokens` | 100,000 | 1–1,000,000 |
+
+Limits apply across each link, not per visitor. All guest links and specialists
+on a partner account draw from one free preview pool, one turn at a time.
+Creating more links does not refill it. Guest previews do not use visitor
+trial balances or paid wallets. Signed-in links can last up to 30 days and
+do not accept `--max-messages` or `--trial-tokens`.
 
 ---
 

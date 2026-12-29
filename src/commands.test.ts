@@ -2581,6 +2581,144 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(badExpiresCode).toBe(EXIT_CODES.USAGE_ERROR);
   });
 
+  it("creates and lists isolated guest previews, and rejects unsupported or ignored options", async () => {
+    const createdAt = Date.parse("2026-12-20T05:00:00Z");
+    const link = {
+      id: "prvlink_guest",
+      specialistId: "ps_1",
+      label: null,
+      tokenPrefix: "prv_secret",
+      expiresAt: createdAt + 168 * 60 * 60 * 1000,
+      maxRedemptions: 5,
+      redemptionCount: 0,
+      revokedAt: null,
+      createdAt,
+      status: "active",
+      guest: { maxMessages: 100, trialTokens: 100000 },
+    };
+    const requests: Array<{ method: string; body?: unknown }> = [];
+    let oldServer = false;
+    let unsafeUrl = false;
+    let excessiveExpiry = false;
+    let unexpectedGuest = false;
+    let revoked = true;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const method = init?.method ?? "GET";
+      requests.push({
+        method,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (method === "GET") {
+        return Response.json({ data: { links: [link] } });
+      }
+      if (method === "DELETE") {
+        return Response.json({ data: { revoked, linkId: link.id } });
+      }
+      const request = requests.at(-1)?.body as {
+        guest: { maxMessages: number; trialTokens: number };
+        maxRedemptions: number;
+        expiresInHours?: number;
+      };
+      const returnedLink = {
+        ...link,
+        expiresAt:
+          createdAt + (excessiveExpiry ? 169 : (request.expiresInHours ?? 168)) * 60 * 60 * 1000,
+        maxRedemptions: request.maxRedemptions ?? 5,
+        guest: oldServer ? undefined : unexpectedGuest ? link.guest : request.guest,
+      };
+      return Response.json({
+        data: {
+          link: returnedLink,
+          token: "prv_secret_full",
+          previewUrl: unsafeUrl
+            ? "https://attacker@chat.agenticos.hk/r/preview-bot?guest=1#prv_secret_full"
+            : "https://chat.agenticos.hk/r/preview-bot?guest=1#prv_secret_full",
+        },
+      });
+    };
+    const output: string[] = [];
+    const errors: string[] = [];
+    const run = (args: string[]) =>
+      runCli(["preview", ...args, "--slug", "preview-bot", "--api-key", "aosk_test_key"], {
+        fetchImpl,
+        io: { stdout: (text) => output.push(text), stderr: (text) => errors.push(text) },
+        env: {},
+      });
+
+    expect(await run(["create", "--guest"])).toBe(EXIT_CODES.OK);
+    expect(requests[0]?.body).toEqual({
+      guest: { maxMessages: 100, trialTokens: 100000 },
+      maxRedemptions: 5,
+    });
+    expect(output.join("")).toContain("No signup required");
+    expect(output.join("")).toContain("Free preview pool shared across this partner's links");
+    expect(output.join("")).toContain("New links do not refill the pool");
+    expect(await run(["list"])).toBe(EXIT_CODES.OK);
+    expect(output.join("")).toContain("guest | 100 messages | 100000 trial tokens");
+    expect(
+      await run([
+        "create",
+        "--guest",
+        "--max-testers",
+        "3",
+        "--max-messages",
+        "20",
+        "--trial-tokens",
+        "5000",
+        "--expires",
+        "24h",
+        "--label",
+        "Review",
+      ]),
+    ).toBe(EXIT_CODES.OK);
+    expect(requests.at(-1)?.body).toEqual({
+      guest: { maxMessages: 20, trialTokens: 5000 },
+      maxRedemptions: 3,
+      expiresInHours: 24,
+      label: "Review",
+    });
+    expect(await run(["revoke", "prvlink_guest"])).toBe(EXIT_CODES.OK);
+    expect(requests.at(-1)?.method).toBe("DELETE");
+    revoked = false;
+    expect(await run(["revoke", "prvlink_guest"])).toBe(EXIT_CODES.RUNTIME_ERROR);
+    expect(errors.join("")).toContain("did not confirm revocation");
+
+    oldServer = true;
+    expect(await run(["create", "--guest"])).toBe(EXIT_CODES.RUNTIME_ERROR);
+    expect(errors.join("")).toContain("did not confirm the requested guest preview");
+    expect(errors.join("")).toContain("prvlink_guest");
+    expect(errors.join("")).not.toContain("prv_secret_full");
+
+    oldServer = false;
+    unsafeUrl = true;
+    expect(await run(["create", "--guest"])).toBe(EXIT_CODES.RUNTIME_ERROR);
+    unsafeUrl = false;
+    excessiveExpiry = true;
+    expect(await run(["create", "--guest"])).toBe(EXIT_CODES.RUNTIME_ERROR);
+    excessiveExpiry = false;
+    unexpectedGuest = true;
+    expect(await run(["create"])).toBe(EXIT_CODES.RUNTIME_ERROR);
+    expect(errors.join("")).not.toContain("prv_secret_full");
+
+    const count = requests.length;
+    for (const args of [
+      ["create", "--max-messages", "5"],
+      ["create", "--guest", "--expires", "8d"],
+      ["create", "--guest", "--max-messages", "0"],
+      ["create", "--guest", "--max-messages", "1001"],
+      ["create", "--guest", "--trial-tokens", "1000001"],
+      ["create", "--guest", "--trial-tokens", "1.5"],
+      ["create", "--guest", "--max-messages", "1e2"],
+      ["create", "--guest", "--max-testers", "0x5"],
+      ["list", "--guest"],
+      ["revoke", "prvlink_guest", "--max-testers", "5"],
+      ["create", "unexpected"],
+    ]) {
+      expect(await run(args)).toBe(EXIT_CODES.USAGE_ERROR);
+    }
+    expect(requests).toHaveLength(count);
+  });
+
   it("parses the live GET /v2/partners/payouts envelope shape and renders Connect status", async () => {
     const configDir = makeTempDir();
     await loginCommand({

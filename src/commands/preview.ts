@@ -6,6 +6,11 @@ import { assertNoInternalCostLeak } from "../security.js";
 
 const previewLinkStatusSchema = z.enum(["active", "expired", "revoked"]);
 
+const guestOptionsSchema = z.object({
+  maxMessages: z.number().int().min(1).max(1000),
+  trialTokens: z.number().int().min(1).max(1_000_000),
+});
+
 const previewLinkTesterSchema = z.object({
   id: z.string().min(1),
   maskedEmail: z.string().min(1),
@@ -25,6 +30,7 @@ const previewLinkSchema = z.object({
   createdAt: z.number().int().positive(),
   status: previewLinkStatusSchema,
   testers: z.array(previewLinkTesterSchema).optional(),
+  guest: guestOptionsSchema.nullable().optional(),
 });
 
 const previewLinkCreateResponseSchema = z.object({
@@ -54,6 +60,9 @@ export type PreviewCommandOptions = ConfigLocationOptions & {
   label?: string | undefined;
   expiresInHours?: number | undefined;
   maxRedemptions?: number | undefined;
+  guest?: boolean | undefined;
+  maxMessages?: number | undefined;
+  trialTokens?: number | undefined;
   apiUrl?: string | undefined;
   apiKey?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
@@ -171,6 +180,19 @@ function formatCreateResult(slug: string, link: PreviewLinkItem, previewUrl: str
     "Note: This preview token is shown only once. Revoke anytime with:",
     `  agenticos preview revoke ${link.id} --slug ${slug}`,
   ];
+  if (link.guest) {
+    lines.splice(
+      6,
+      0,
+      `  Max messages: ${link.guest.maxMessages} total`,
+      `  Trial tokens: ${link.guest.trialTokens} total`,
+      "",
+      "No signup required. Anyone with this bearer URL can use it; share it privately.",
+      "Free preview pool shared across this partner's links; no visitor trial or paid wallet use.",
+      "New links do not refill the pool. Draft changes invalidate this link.",
+      "Bundled knowledge and functions are available; external tools and credentials are not.",
+    );
+  }
   const formatted = lines.join("\n");
   assertNoInternalCostLeak(formatted, "preview-create");
   return formatted;
@@ -184,8 +206,11 @@ function formatListResult(slug: string, links: PreviewLinkItem[]): string {
   for (const link of links) {
     const limit = link.maxRedemptions === null ? "inf" : String(link.maxRedemptions);
     const label = link.label ? ` | ${link.label}` : "";
+    const guest = link.guest
+      ? ` | guest | ${link.guest.maxMessages} messages | ${link.guest.trialTokens} trial tokens`
+      : "";
     lines.push(
-      `  - ${link.id} [${link.status}] ${link.tokenPrefix}... | ${link.redemptionCount}/${limit} used | exp ${formatExpiry(link.expiresAt)}${label}`,
+      `  - ${link.id} [${link.status}] ${link.tokenPrefix}... | ${link.redemptionCount}/${limit} used | exp ${formatExpiry(link.expiresAt)}${label}${guest}`,
     );
     if (link.testers && link.testers.length > 0) {
       for (const tester of link.testers) {
@@ -205,6 +230,44 @@ export async function previewCommand(
   options: PreviewCommandOptions = {},
 ): Promise<PreviewCommandResult> {
   const action: PreviewAction = options.action ?? "create";
+  if (
+    action !== "create" &&
+    (options.guest ||
+      options.maxMessages !== undefined ||
+      options.trialTokens !== undefined ||
+      options.maxRedemptions !== undefined ||
+      options.expiresInHours !== undefined ||
+      options.label !== undefined)
+  ) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      "Preview creation options can only be used with preview create.",
+    );
+  }
+  if (!options.guest && (options.maxMessages !== undefined || options.trialTokens !== undefined)) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      "--max-messages and --trial-tokens require --guest.",
+    );
+  }
+  if (
+    options.guest &&
+    options.expiresInHours !== undefined &&
+    (!Number.isInteger(options.expiresInHours) ||
+      options.expiresInHours < 1 ||
+      options.expiresInHours > 168)
+  ) {
+    throw new CliError(EXIT_CODES.USAGE_ERROR, "Guest previews must expire within 1 to 168 hours.");
+  }
+  const guest = options.guest
+    ? { maxMessages: options.maxMessages ?? 100, trialTokens: options.trialTokens ?? 100_000 }
+    : undefined;
+  if (guest && !guestOptionsSchema.safeParse(guest).success) {
+    throw new CliError(
+      EXIT_CODES.USAGE_ERROR,
+      "--max-messages must be an integer from 1 to 1000 and --trial-tokens from 1 to 1000000.",
+    );
+  }
   const slug = resolveTargetSlug(options);
 
   const credentials = readCredentials(options);
@@ -284,6 +347,12 @@ export async function previewCommand(
     const raw: unknown = await response.json();
     const payload = unwrapEnvelope(raw);
     const parsed = previewLinkRevokeResponseSchema.parse(payload);
+    if (!parsed.revoked || parsed.linkId !== linkId) {
+      throw new CliError(
+        EXIT_CODES.RUNTIME_ERROR,
+        "The server did not confirm revocation. Check agenticos preview list.",
+      );
+    }
     const formatted = `Revoked preview link ${parsed.linkId} for ${slug}.`;
     return {
       action: "revoke",
@@ -296,6 +365,10 @@ export async function previewCommand(
   }
 
   const body: Record<string, unknown> = {};
+  if (guest) {
+    body.guest = guest;
+    body.maxRedemptions = options.maxRedemptions ?? 5;
+  }
   if (options.label?.trim()) body.label = options.label.trim();
   if (options.expiresInHours !== undefined) body.expiresInHours = options.expiresInHours;
   if (options.maxRedemptions !== undefined) {
@@ -336,6 +409,26 @@ export async function previewCommand(
   const payload = unwrapEnvelope(raw);
   assertNoInternalCostLeak(payload, "preview-create-response");
   const parsed = previewLinkCreateResponseSchema.parse(payload);
+  const { link, token } = parsed;
+  const roleUrl = `https://chat.agenticos.hk/r/${encodeURIComponent(slug)}`;
+  const expectedUrl = guest ? `${roleUrl}?guest=1#${token}` : `${roleUrl}?preview=${token}`;
+  const lifetime = link.expiresAt - link.createdAt;
+  if (
+    link.status !== "active" ||
+    link.revokedAt !== null ||
+    lifetime <= 0 ||
+    lifetime > (options.expiresInHours ?? 168) * 3_600_000 ||
+    !/^prv_[A-Za-z0-9_-]{1,500}$/.test(token) ||
+    parsed.previewUrl !== expectedUrl ||
+    link.guest?.maxMessages !== guest?.maxMessages ||
+    link.guest?.trialTokens !== guest?.trialTokens ||
+    (guest && link.maxRedemptions !== (options.maxRedemptions ?? 5))
+  ) {
+    throw new CliError(
+      EXIT_CODES.RUNTIME_ERROR,
+      `The server did not confirm the requested ${guest ? "guest " : ""}preview. Do not share this link; revoke link ${parsed.link.id} with agenticos preview revoke ${parsed.link.id} --slug ${slug}. The server may need an upgrade.`,
+    );
+  }
   return {
     action: "create",
     slug,

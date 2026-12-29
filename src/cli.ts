@@ -75,6 +75,7 @@ const VALUE_FLAGS = new Set([
   "label",
   "limit",
   "max-testers",
+  "max-messages",
   "mcp-url",
   "model",
   "name",
@@ -93,6 +94,7 @@ const VALUE_FLAGS = new Set([
   "thread",
   "threshold",
   "transport",
+  "trial-tokens",
   "tunnel",
   "value",
   "value-env",
@@ -105,6 +107,7 @@ const BOOLEAN_FLAGS = new Set([
   "draft",
   "dry-run",
   "force",
+  "guest",
   "help",
   "hmac-secret",
   "json",
@@ -244,6 +247,10 @@ export function cliHelpText(): string {
     "  test <prompt>          Run a live pre-publish test turn via MCP (--draft, --model)",
     "  probe <endpointUrl>    Probe an external http_get or mcp endpoint via the SSRF sandbox",
     "  preview [create|list|revoke]  Create, list, or revoke draft preview links for testers",
+    "    create --guest [--max-testers 1..100] [--max-messages 1..1000] [--trial-tokens 1..1000000]",
+    "    Guest defaults: 5 testers, 100 messages, 100000 trial tokens, 7d expiry; no signup or paid wallet use.",
+    "    The URL is a bearer secret. Draft changes invalidate it; external tools and credentials are unavailable.",
+    "    Bundled knowledge and functions are available.",
     "  list                   List specialists owned by the authenticated partner account",
     "  status [slug]          Inspect remote status, SHA-256 digest, pricing, and eval summary",
     "  discard-draft [slug]   Discard unpublished draft changes for a specialist",
@@ -341,6 +348,15 @@ export async function runCli(
   const fetchImpl = options.fetchImpl;
 
   try {
+    if (
+      command !== "preview" &&
+      ["guest", "max-messages", "trial-tokens"].some((flag) => flag in parsed.flags)
+    ) {
+      throw new CliError(
+        EXIT_CODES.USAGE_ERROR,
+        "--guest, --max-messages and --trial-tokens are only valid for preview create.",
+      );
+    }
     switch (command) {
       case "login": {
         const web = boolFlag(parsed.flags, "web");
@@ -830,8 +846,26 @@ export async function runCli(
             `Unknown preview subcommand: ${rawSub}. Use create, list, or revoke.`,
           );
         }
+        if (parsed.positionals.length > (action === "revoke" ? 2 : rawSub ? 1 : 0)) {
+          throw new CliError(EXIT_CODES.USAGE_ERROR, "Unexpected preview argument.");
+        }
+        if (action !== "create" && "guest" in parsed.flags) {
+          throw new CliError(EXIT_CODES.USAGE_ERROR, "--guest is only valid for preview create.");
+        }
         const expiresInHours = parseExpiresHours(stringFlag(parsed.flags, "expires"));
+        for (const flag of ["max-testers", "max-messages", "trial-tokens"]) {
+          const value = stringFlag(parsed.flags, flag);
+          if (
+            value !== undefined &&
+            (flag !== "max-testers" || boolFlag(parsed.flags, "guest")) &&
+            !/^\d+$/.test(value)
+          ) {
+            throw new CliError(EXIT_CODES.USAGE_ERROR, `Flag --${flag} must be a decimal integer.`);
+          }
+        }
         const maxRedemptions = parseNumberFlag(parsed.flags, "max-testers");
+        const maxMessages = parseNumberFlag(parsed.flags, "max-messages");
+        const trialTokens = parseNumberFlag(parsed.flags, "trial-tokens");
         if (
           maxRedemptions !== undefined &&
           (!Number.isInteger(maxRedemptions) || maxRedemptions < 1 || maxRedemptions > 100)
@@ -849,6 +883,9 @@ export async function runCli(
           label: stringFlag(parsed.flags, "label"),
           expiresInHours,
           maxRedemptions,
+          guest: boolFlag(parsed.flags, "guest"),
+          maxMessages,
+          trialTokens,
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           configDir,
