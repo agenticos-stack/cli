@@ -75,6 +75,74 @@ agenticos logout
 
 ---
 
+## Author a private specialist from an MCP client
+
+Connect to `https://mcp.agenticos.hk/specialists` and choose account-wide access.
+No hire or CLI installation is required. Authoring is optional; reconnect to grant
+`specialists.author.read` (including private instructions and documents),
+`specialists.author.write` (draft changes) and `specialists.author.test` (training,
+evaluation and draft runs). Individual `/r/:roleId` servers do not author specialists.
+
+For longer sessions, select **Keep this connection working beyond 15 minutes**
+when connecting. This is optional and allows renewal for up to 30 days from
+the first connection. Revoke access in Chat settings; signing out is not
+revocation. If the option is missing, the client needs to register as a public
+PKCE client with both `authorization_code` and `refresh_token` grant types.
+Do not request `offline_access`. Use the MCP SDK's OAuth provider to store
+each replacement token pair securely. Serialize refreshes per connection:
+reusing a rotated refresh token revokes that connection.
+
+To continue a conversation, pass the same `thread_id` to `call_specialist` for
+the same specialist. Automatic renewal preserves the conversation when
+permissions stay the same. Reconnecting or narrowing permissions starts a
+separate conversation, even if you reuse the label. To poll an earlier run
+with `get_run_status`, keep the original connection and permissions. Normal
+token renewal works; a new connection cannot retrieve the previous answer
+by run ID. Testing a private draft uses Chat credits but does not hire it.
+
+1. Ask your assistant to turn an approved conversation into instructions, Markdown
+   skills and reference documents, English and zh-HK summaries, and regression cases.
+   Review `create_specialist_draft`. It does not create a preview link or publish.
+2. Use `list_my_specialists` and `get_specialist_draft` to find your draft and its
+   `revision`. `validate_specialist` checks the configuration. `call_specialist` with
+   `role_id` and `draft: true` also needs `specialists.run`; use `get_run_status`
+   with `specialists.read` to poll a long run.
+3. `train_specialist` takes feedback and returns a proposed patch, not a saved change.
+   Review `update_specialist_draft` separately. Lists replace their contents;
+   `appendKnowledge` adds or replaces by filename. Send large documents across
+   several edits (64 KiB per MCP request). Use the latest revision each time.
+4. `evaluate_specialist` defaults to static checks. Choose `mode: "live"` to run
+   the tests with inference. Review the results before making further edits.
+5. **Expanded Tier 2 & preview authoring tools on `https://mcp.agenticos.hk/specialists`:**
+   - **Bundled Functions (Tier 2):** `upsert_specialist_function`, `delete_specialist_function`, and `test_specialist_function` (runs inside the real V8 isolate with host-pinned secrets).
+   - **Canvas Templates & Mini-App (Tier 2):** `upsert_specialist_template`, `delete_specialist_template`, and `set_specialist_mini_app` (automatically validated against zero-CDN sandbox HTML rules).
+   - **Private Draft Previews:** `create_specialist_preview`, `list_specialist_previews`, and `revoke_specialist_preview`.
+   - **Secret Metadata:** `list_specialist_secrets` lists masked names/hosts/headers (never plaintext values; set or rotate secret values via Partner Studio or `agenticos secrets set`).
+6. **SEP-2640 Skills over MCP & Prompts:** Both `https://mcp.agenticos.hk/specialists` and local `agenticos dev` (`/mcp`) expose SEP-2640 `skills/list`, `skills/get`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get` (`design-specialist`, `review-specialist-bundle`), serving `skill://agenticos-specialist-dev/SKILL.md` (plus `references/chat-surfaces.md`, `references/visual-standards.md`, `references/tool-architecture.md`) and bundled specialist skills (`skill://specialists/<slug>/<skill-name>/SKILL.md`).
+
+Saves, training and live evaluations each need a fresh decision. With automatic
+renewal enabled, you have **up to 8 hours** to review, never beyond the end of
+the renewable connection. Let your client refresh normally. You can answer
+the original form or open the original `review_url` after a token refresh.
+Reconnecting creates a different authorization and cancels the old review.
+Without renewal, the limit is 15 minutes or the remaining OAuth token lifetime,
+whichever is shorter. API keys have a 15-minute review window.
+
+A browser approval alone does not execute the request. After approving while
+signed in, return to the same client and retry the same tool with unchanged
+arguments plus `approval_id` **within 15 minutes and before the original
+deadline**. Studio shows the remaining retry time. A decision works only once.
+
+If a review expires or the connection changes, check whether the action ran.
+If not, ask for a new review without the old `approval_id`, `requestState` or
+`inputResponses`. Review any newer draft revision before retrying. Studio can
+copy these directions without copying private content.
+
+Keep publication, access changes, widgets, secrets and executable bundles in
+the Partner tools. REST specialist management now requires `partners.manage`
+on API keys. Run `agenticos login` again to replace older CLI credentials.
+Ordinary consumer keys do not gain management or authoring permissions.
+
 ## 3-Tier Tool Architecture & Decision Tree
 
 Choose the **lowest tier** that solves your problem. Most specialists need **zero** external servers or Cloudflare Workers:
@@ -114,8 +182,10 @@ Does AgenticOS already provide this capability built-in?
 ## Specialist context
 
 An optional top-level `context` declaration narrows access; it does not grant
-memory, tools, or cross-user sharing. Existing manifests without `context`
-retain their existing behavior. When `context.memory` is present, omitted
+memory, tools, or cross-user sharing. New specialists start with their own
+private notes only. An operator must allow any broader access. Replacing a
+managed role cannot bypass its limits, even through a different slug or ID.
+When `context.memory` is present, omitted
 scopes are disabled. `user`, `specialist`, and `business` accept `disabled`,
 `read`, or `read_write`. Business memory means the existing customer-visible
 business-public memory, scoped to one account and specialist, not a shared
@@ -175,12 +245,31 @@ A source references exactly one declared tool. Public reuse is a request, not
 permission: the tool must be an unbilled HTTP GET without confirmation, and
 the response must be explicitly reusable and public. No cross-user reuse is
 enabled by default; private sources cannot be promoted to public by a tool
-response. Operators independently configure `CONTEXT_SOURCE_REGISTRY` as a JSON
-array of `{id, endpoint, version, ttlSeconds, parameters}` records with the
-exact endpoint template, source ID, and finite allowed string values for each
-public parameter. Registration and policy approval are separate from publishing
-a manifest. An unapproved public lookup fails without contacting the provider.
-For the Weather fragment an operator could register:
+response. An operator approves each source separately in **Admin → Specialists
+→ Public data sources**. Publishing a manifest cannot grant approval. An
+unapproved or disabled public tool cannot read cached results or contact the
+lookup endpoint. Saving a change or invalidating a source retires its cached
+data and catalogue for new requests without clearing any user memories.
+
+For a new registration, use the same source ID and exact HTTPS endpoint as the
+tool, without a query or placeholders. Enter allowed values as a JSON object,
+for example `{"region":["north","south"]}`. Every key is required; additional
+keys are rejected. The runtime appends approved values as query parameters.
+Limit the TTL to 1–86,400 seconds. Admin reports cache hits, successful live
+reads, and failures for seven UTC days. The hit rate excludes failures.
+
+For large public sets, supply a separate catalogue path on the same origin and
+ordered keys. The first key selects a partition: starting at zero, for each
+UTF-8 byte of its trimmed value compute `bucket = (31 * bucket + byte) % 65536`.
+Respond to `GET /path?bucket=N` with public JSON (at most 64 KiB), for example
+`{"entries":[{"group":"A","item":"001"}]}`. Return all colliding rows. All
+catalogue keys must exactly match strings in one row before a lookup; a bucket
+alone grants nothing. No redirects, credentials, free text or private fields.
+Catalogue expiry also bounds reuse of matching data.
+
+The existing `CONTEXT_SOURCE_REGISTRY` environment setting still supports
+templates and optional parameters. A managed source overrides the same ID even
+when disabled. For the Weather fragment above, the legacy setting is:
 
 ```json
 [
@@ -262,6 +351,7 @@ Generated layout:
 
 ```text
 hk-grant-advisor/
+├── AGENTS.md
 ├── agenticos.specialist.json
 ├── prompts/
 │   └── system.md
@@ -349,6 +439,36 @@ agenticos logs
 agenticos logs hk-grant-advisor --window 24h --status failed --limit 20
 agenticos logs --json
 ```
+
+### Per-conversation state for Chat functions
+
+Set `"threadState": true` on a sandboxed `functions[]` entry to opt into
+per-conversation state for direct Chat tool invocations. Stateful functions
+must not declare any `allowedHosts`; they cannot use `ctx.fetch`. An empty
+`allowedHosts` array is equivalent to omitting it.
+
+An opted-in handler receives `handler(input, ctx)` with `ctx.thread.state` set
+to the previous JSON state, or `null` initially. `ctx.thread.submission` is the
+latest verified native form values object only when submitted from that
+function's last generated card; otherwise it is `null`. Do not assume it is
+present or wrap it in another object.
+
+Return the usual model-facing result plus an optional top-level
+`interaction: { state, surface?, message }`. `state` is a replacement JSON
+object of at most 4096 UTF-8 bytes, or `null` to clear it. `message` is a
+required, nonblank plain-text Chat reply of at most 2000 characters; it is
+displayed directly. `surface` is optional and must be an existing
+`render_surface` form or table specification. For a single-tool call, Chat
+saves the state, displays the reply and any card, and ends the turn. A valid
+form submission automatically resumes its originating function with `input = {}`
+and the verified values in `ctx.thread.submission`, without calling the model.
+Returning no interaction leaves state unchanged and follows normal result
+handling; the model can still call `render_surface`, including with quick
+choices.
+
+This context and interaction handling apply to normal Chat, including guest
+previews, but not widgets, API jobs, CLI function tests, evaluations, Mini-App
+calls, or other invocation paths.
 
 ### Opt-in `ctx.fetch` in Sandboxed Functions
 
@@ -456,7 +576,7 @@ Endpoints exposed:
 
 - `GET /health` — Server status, slug, role ID, and transport metadata (`streamable-http`)
 - `POST /chat` — Direct JSON chat endpoint (`{ "message": "...", "threadId"?: "...", "skill"?: "..." }`)
-- `POST /mcp` — Streamable HTTP MCP JSON-RPC 2.0 endpoint (protocol `2025-03-26`) exposing `ask`, `run_task`, and `list_skills`
+- `POST /mcp` — Streamable HTTP MCP JSON-RPC 2.0 endpoint (protocol `2025-03-26`) exposing `ask`, `run_task`, `list_skills`, SEP-2640 skills (`skills/list`, `skills/get`, `resources/list`, `resources/templates/list`, `resources/read` for `skill://agenticos-specialist-dev/SKILL.md` and local `skill://specialists/<slug>/<skill>/SKILL.md`), and MCP prompts (`prompts/list`, `prompts/get` for `design-specialist` and `review-specialist-bundle`)
 
 **Options:**
 
@@ -488,65 +608,75 @@ agenticos publish --dir ./hk-grant-advisor
 - `--dir <path>` — Specialist directory (defaults to current working directory)
 - `--dry-run` — Validate, eval, and compute `bundleSha256` locally without network requests
 - `--draft` — Upload and save as an unpublished Draft without submitting for marketplace review
+- `--bump <patch|minor|major>` — Semantic version bump to mint on publish (overrides default auto-patch when content changes)
+- `--notes-en <text>` — English release summary (4–240 plain-text chars, no HTML/URLs/secrets)
+- `--notes-zh <text>` — Traditional Chinese (`zh-HK`) release summary (4–240 plain-text chars)
+- `--highlight-en <text>` — Repeatable English release highlight bullet (up to 6, 2–180 chars each)
+- `--highlight-zh <text>` — Repeatable Traditional Chinese (`zh-HK`) release highlight bullet (up to 6)
 - `--threshold <0..1>` — Override eval pass threshold for the publish gate
 - `--api-url <url>` — Override Partner API base URL
 - `--api-key <aosk_...>` — Override stored credentials (or set `AGENTICOS_API_KEY`)
 
+#### Specialist Versioning & Changelog
+
+Every live publish mints an immutable semantic version (`MAJOR.MINOR.PATCH`) and monotonic `#releaseNumber`. You can supply bilingual release notes in three ways (in order of precedence):
+
+1. **CLI flags** on `agenticos publish`:
+   ```bash
+   agenticos publish --bump minor \
+     --notes-en "Added HKD/USD multi-currency quotation export" \
+     --highlight-en "Supports multi-currency line items" \
+     --highlight-en "Improved tax rounding validation" \
+     --notes-zh "新增港幣／美元多幣種報價單匯出功能" \
+     --highlight-zh "支援多幣種項目明細" \
+     --highlight-zh "優化稅率四捨五入檢查"
+   ```
+2. **Manifest `releaseNotes`** in `agenticos.specialist.json` (round-tripped on `agenticos pull` for unpublished drafts and validated by `agenticos validate`).
+3. **`CHANGELOG.md`** at the specialist root — when neither CLI `--notes-*` flags nor `manifest.releaseNotes` are set, `agenticos publish` extracts the latest non-empty `## ...` section (supporting both standard Keep a Changelog format and `### EN` / `### zh-HK` subheadings).
+
+Release notes are plain text only: `agenticos validate` and `agenticos publish` reject HTML tags (`<`/`>`), Markdown links (`](`), raw `http(s)://` URLs, control characters, and secrets, and warn when only one locale (`en` or `zhHk`) is provided. Run `agenticos status` to inspect the live `v<version> (#<releaseNumber>)` and `Published At` timestamp.
+
 ---
 
-### Private draft invitations
+### `agenticos preview [create|list|revoke]`
 
-From your specialist project, sign in and save the draft without submitting it for review.
-By default, testers sign in to Chat and use their own credits.
+#### Private draft invitations
+
+CLI 0.13.0 adds no-signup invitations. Use `agenticos preview create` for signed-in
+testers who use their own Chat credits, or `--guest` to share a saved draft privately:
 
 ```bash
-agenticos login
 agenticos publish --draft
-agenticos preview create --label "Review" --expires 7d
-```
-
-**No signup:** with CLI 0.13.0 or newer and an active, email-verified partner
-account, use `--guest` instead. This example gives three visitors a combined
-20 messages and 10,000 preview tokens for up to 24 hours:
-
-```bash
-agenticos preview create --guest --label "Client review" --expires 24h \
-  --max-testers 3 --max-messages 20 --trial-tokens 10000
-```
-
-Copy the **entire original URL**, including the part after `#`. Anyone with
-the guest link can use it. Chat removes the secret from the address bar on
-open. The full URL is returned only at creation, including in `--json` output.
-Keep it out of logs and tickets. If lost or exposed, list the links, revoke
-the old ID, then create another. Add `--slug <slug>` outside the project folder.
-
-```bash
+agenticos preview create --guest --label "Client review" --expires 7d \
+  --max-testers 5 --max-messages 100 --trial-tokens 100000
 agenticos preview list
 agenticos preview revoke <link-id>
 ```
 
-Guests can try only this saved specialist. Bundled knowledge and functions
-are available, but not external tools, credentials, account memory or other
-conversations. Saving a changed draft invalidates its guest links.
+The specialist slug comes from the current directory, or pass `--slug <slug>`.
+Guest links open the specialist in Chat without signup. The visitor sees only
+that specialist, not their account or other conversations. The URL is a bearer secret: anyone holding it
+can use it, so share it privately. Copy the complete URL (including the fragment)
+at creation, not from the open tab. Keep `--json` output out of logs.
+Revoke the link if it leaks. Saving a changed draft invalidates its guest links.
 
-**Guest chat history.** Each guest has a private conversation. If the page
-reloads or the connection drops, the guest can resume in the same browser tab.
-Revoking the link blocks access immediately for everyone using it. It does
-not erase their conversations immediately. Chat schedules those conversations
-for deletion when the link expires.
+Guest limits are shared across the link: `--max-testers` allows 1–100 visitors
+(default 5), `--max-messages` allows 1–1000 messages (default 100), and
+`--trial-tokens` allows 1–1000000 free-trial tokens (default 100000). Admissions
+close after the trial allowance is consumed; an already settled charge is not
+rejected. The default and maximum expiry is 7 days; `--expires` accepts durations such as
+`24h` or `7d`. An active email-verified partner gets one free preview pool
+shared by all their specialists and links. Link limits do not grant more tokens.
+One turn runs at a time across the pool. An exhausted pool cannot be refilled by
+rotating links. Neither visitor trials nor paid wallets are used.
+Bundled knowledge and functions are available, but external tools and
+credentials are not. Guest visitors cannot access the owner's workspace or
+memory and each visitor is isolated. Chat can reconnect and resume a visitor's
+conversation in the same tab. Revoking the invitation blocks further access;
+the private conversation is scheduled for deletion when the invitation expires.
 
-| Guest creation option | Default | Allowed |
-| --- | ---: | --- |
-| `--expires` | 7d | 1h–168h |
-| `--max-testers` | 5 | 1–100 |
-| `--max-messages` | 100 | 1–1,000 |
-| `--trial-tokens` | 100,000 | 1–1,000,000 |
-
-Limits apply across each link, not per visitor. All guest links and specialists
-on a partner account draw from one free preview pool, one turn at a time.
-Creating more links does not refill it. Guest previews do not use visitor
-trial balances or paid wallets. Signed-in links can last up to 30 days and
-do not accept `--max-messages` or `--trial-tokens`.
+Omit `--guest` to create the existing signed-in tester link. Guest limits cannot
+be supplied without `--guest`; creation options do not apply to list or revoke.
 
 ---
 
@@ -651,16 +781,7 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
   "summary": "Guides Hong Kong SMEs through BUD Fund and TVP eligibility checklists.",
   "promptFile": "prompts/system.md",
   "skills": ["skills/checklist.md"],
-  "tools": [
-    {
-      "name": "ask",
-      "description": "Answer domain questions using specialist context and progressive skills"
-    },
-    {
-      "name": "run_task",
-      "description": "Execute structured specialist checklists and produce verified summaries"
-    }
-  ],
+  "tools": [],
   "memory": {
     "thread": true,
     "longTerm": true,
@@ -685,6 +806,7 @@ Every specialist is defined by `agenticos.specialist.json` at the root of the sp
 - `roleId` — Runtime specialist role identifier in lowercase kebab-case (2–64 chars)
 - `name` — Display name (1–120 chars)
 - `version` — Optional semantic version (`MAJOR.MINOR.PATCH`)
+- `releaseNotes` — Optional bilingual release notes (`{ en?: { summary, highlights? }, zhHk?: { summary, highlights? } }`; summary 4–240 chars, up to 6 highlights of 2–180 chars each; plain text only — no HTML, Markdown links, raw URLs, or secrets)
 - `category` — Marketplace category (1–64 chars)
 - `summary` — Concise marketplace summary (`<= 200` chars recommended to avoid catalog truncation; max 500 chars)
 - `look` — Optional built-in avatar look preset (`operations`, `support`, `content`, `custom`, `reception`, `bookkeeper`, `builder`, `designer`, `tester`, `guard`, `robot`, `whatsapp-cs`)
@@ -795,9 +917,108 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
   - `await window.agenticosCanvas.artifacts.create(input)` → `Artifact` (`{ kind?, title, summary?, status?, data? }`)
   - `await window.agenticosCanvas.artifacts.patch(artifactId, patch)` → `Artifact` (shallow-merges `data`)
   - `await window.agenticosCanvas.artifacts.delete(artifactId)` → `{ deleted: boolean, id: string }`
+- `window.agenticosCanvas.db` — Host-persisted per-user relational SQLite database (`SpecialistDataDO` + `app-storage/v1`, scoped strictly to `(userId, roleId)`) when `capabilities.appStorage: true` and `storage` is declared (authenticated owners only; fail-closed `403` for guest/widget/preview sessions; **zero raw SQL**):
+  - `await window.agenticosCanvas.db.schema()` → declared tables, columns, indexes, schema version, and database size usage
+  - `await window.agenticosCanvas.db.query({ table, filters?, sort?, limit?, cursor?, query? })` → structured query (`eq`, `contains`, `prefix`, `gte`, `lte`, `in`, `has`; max 100 rows/page; escaped `LIKE` patterns capped at **48 UTF-8 bytes**)
+  - `await window.agenticosCanvas.db.aggregate({ table, groupBy?, sums?, filters?, query? })` → grouped counts & integer sums (up to 2 `groupBy` columns, 16 `sums`)
+  - `await window.agenticosCanvas.db.get({ table, id })` → single record or `null`
+  - `await window.agenticosCanvas.db.create({ table, id?, data })` → creates record with revision `1`
+  - `await window.agenticosCanvas.db.update({ table, id, data, expectedRevision? })` → updates record with optional optimistic-concurrency CAS (`revision_conflict` on mismatch)
+  - `await window.agenticosCanvas.db.delete({ table, id, expectedRevision? })` → deletes record
+  - `await window.agenticosCanvas.db.batch({ operations })` → atomic multi-op transaction (`create`/`update`/`delete`, up to 100 ops)
+  - `await window.agenticosCanvas.db.snapshot()` / `await window.agenticosCanvas.db.reset()` → full JSON export / table reset (local in-memory mock also available automatically in `agenticos dev`)
 - `await window.agenticosCanvas.callFunction(name, args)` — Directly invokes one of this specialist's own bundled `functions[]` with **zero LLM round-trip** via authenticated `POST /v2/chat/agents/:roleId/functions/:name` (rate-limited, strictly limited to functions declared on that exact specialist).
+
+### Tier 2 Per-User SQLite Storage (`capabilities.appStorage` & `storage`)
+
+Give your specialist a dedicated, private per-user SQLite database (`SpecialistDataDO` backed by `app-storage/v1`) without deploying an external database or Cloudflare Worker. Every authenticated owner gets an isolated `(userId, roleId)` Durable Object automatically erased on GDPR account deletion.
+
+1. Enable `capabilities.appStorage: true` and point `storage.descriptor` to `storage/descriptor.json` in `agenticos.specialist.json`:
+
+```json
+{
+  "capabilities": {
+    "appStorage": true
+  },
+  "storage": {
+    "descriptor": "storage/descriptor.json"
+  }
+}
+```
+
+2. Declare `storage/descriptor.json` (`contract: "app-storage/v1"`) and contiguous migration files (`storage/0001-init.json`, `storage/0002-add-status.json`, matching `^storage/[a-z0-9][a-z0-9-]{0,31}\.json$`, each referenced by its exact `sha256:<64 hex>` digest):
+
+```json
+{
+  "contract": "app-storage/v1",
+  "app": "invoice-tracker",
+  "schema_version": 1,
+  "compatible_schema_versions": [1],
+  "default_table": "invoices",
+  "record_kind": "invoice",
+  "record_search_columns": ["vendor", "notes"],
+  "migrations": [
+    {
+      "version": 1,
+      "path": "storage/0001-init.json",
+      "sha256": "sha256:<64-lowercase-hex-digest-of-storage/0001-init.json>"
+    }
+  ]
+}
+```
+
+Example migration (`storage/0001-init.json`):
+
+```json
+{
+  "version": 1,
+  "operations": [
+    {
+      "op": "create_table",
+      "table": "invoices",
+      "columns": [
+        { "name": "vendor", "type": "text", "nullable": false, "max_length": 160 },
+        { "name": "amount_cents", "type": "integer", "nullable": false },
+        {
+          "name": "status",
+          "type": "text",
+          "nullable": false,
+          "enum": ["draft", "paid"],
+          "default": "draft"
+        },
+        { "name": "notes", "type": "text", "nullable": true }
+      ]
+    },
+    {
+      "op": "create_index",
+      "table": "invoices",
+      "name": "idx_invoices_status",
+      "columns": ["status"],
+      "unique": false
+    }
+  ]
+}
+```
+
+- **Supported column types:** `text`, `integer`, `real`, `boolean`, `json` (`id`, `context_id`, `revision`, `created_at`, `updated_at` are host-owned and created automatically on every table).
+- **Zero raw SQL & 48-byte `LIKE` limit:** All reads and writes go through typed `app-storage/v1` verbs (`schema`, `query`, `aggregate`, `get`, `create`, `update`, `delete`, `batch`). Because Cloudflare Durable Object SQLite enforces a 50-byte limit on `LIKE`/`GLOB` patterns, escaped `contains`, `prefix`, and `query` search patterns (including `%` wildcards) are capped at **48 UTF-8 bytes** (`op: "has"` on JSON tag arrays uses exact matching and stays at 256 bytes).
+- **Per-user soft quota & limits:** Soft database quota is **16 MiB per `(userId, roleId)`**, descriptor max **32 KiB**, per-migration max **64 KiB** (**256 KiB** total across up to 128 contiguous migrations), up to **64 tables**, **64 columns/table**, **32 indexes/table**, and **100 operations/batch**. Writes automatically scrub raw credential/secret leaks.
+- **Bundled `functions[]` (`ctx.db.*`):** Functions receive `ctx.db.{schema,query,aggregate,get,create,update,delete,batch}` in authenticated owner runs (never in guest/widget/preview). Mark read-only functions `"readOnly": true` in `manifest.functions[]` so they remain callable inside Code Mode (`run_js`) with a read-only DB bridge.
+- **LLM & Code Mode (`run_js`) access:** The specialist LLM gets `db_schema`, `db_query`, `db_aggregate`, `db_create`, `db_update`, `db_delete`, and `db_batch` (bulk deletes with `>1` delete in `db_batch` require an explicit inline Approval Card and cannot use standing auto-approval). Inside `run_js` Code Mode, **only read-only** `db_schema`, `db_query`, and `db_aggregate` are exposed — mutating DB calls are never permitted in `run_js`.
+- **Local testing:** `agenticos validate` verifies descriptor limits, contiguous versions `1..N`, migration SHA-256 digests, and column/index rules; `agenticos dev` exposes an in-memory `window.agenticosCanvas.db` bridge (including the 48-byte `LIKE` check and atomic `batch` rollback) so you can test Mini-Apps locally before `agenticos publish` / `agenticos pull`.
+- `await window.agenticosCanvas.renderMedia(input)` — Private bundled Mini-App pilot only. Requires `mediaGeneration`, a read-only `http_get` catalog at `https://<host>/v1/catalog`, a host-pinned `RENDER_SERVICE` Bearer Partner Secret, and explicit API operator approval (`PARTNER_RENDER_HOSTS`: comma-separated `specialistId=hostname` pairs). The ordinary tool can read the catalog, not spend. Other Canvas contexts do not have this bridge.
+  - `{op:"catalog"}` lists approved hosts and voices. For a voice with `sample`, `{op:"sample",id:voice.sample}` returns its prerecorded MP3 without a purchase. `{op:"image",bytes}` uploads a JPEG `ArrayBuffer` up to 2 MiB and returns `{id}`. `{op:"file",id}` returns an authorized Blob for preview or download.
+  - `{op:"quote",project}` returns an order with `id`, `state`, `summary`, tokenized `items`, `tokens` and millisecond `expiresAt`. For a staged preview, send `mode:"audio"`, `voice`, `rights:true` and three `scenes` with `speech`. An optional `take` (32 lowercase hex characters) requests a different recording of a line; keep it unchanged on retry. The paid package contains `files.audio1`, `files.audio2`, `files.audio3` (MP3, each up to 2 MiB). Reusing only paid recordings can cost zero.
+  - After review, quote a separate `mode:"video"` project with the audio order's `previewId` (its `id`), identical voice and speech including takes, `host`, `rights:true`, `caption` on each scene and uploaded `image` IDs on the last two. Video receipts contain `files.video`, `files.cover`, `files.subtitles`. Unstaged video integrations omit both `mode` and `previewId`.
+  - `{op:"start",id}` asks Chat to read and confirm the current quote for that stage. Never pass a customer, URL, fee, or approval in the Mini-App. Save the order ID before starting. Resume with `{op:"status",id}` until `paid` or `failed`. Only complete, verified packages settle. Reopen the same order after interruption or insufficient balance; its debit cannot repeat. File IDs are opaque and scoped to the customer.
 - `window.agenticosCanvas.sendAction(action, payload?, label?)` — Triggers a chat turn (or prefills the composer when `payload.mode === "prefill"`).
 - `window.agenticosCanvas.onHostMessage(handler)` — Receives host events pushed into the Mini-App (buffered if sent before registration), including assistant replies and `{ kind: "artifacts_changed", roleId, at }` notifications after chat turns or draft creation.
+
+### Private releases
+
+Set `visibility: "private"` and `allowPublicShare: false` in the manifest before creating a private draft. New private and protected specialists default to sharing off. Confirm the saved settings in Studio before release. A draft is not open to the private email allowlist: release it privately for verified members to use it. Do not distribute draft preview links as membership invites.
+
+`pull` preserves the access settings. A subsequent upload cannot change the specialist's audience: omitted settings preserve existing access, and a mismatch returns `409 access_conflict`. Review and change access explicitly in Studio before uploading again.
 
 ### Pricing Modes & 80/20 Payout Split
 
@@ -827,11 +1048,13 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
 - `memory` — 3-tier memory toggles matching `ConsumerAgentDO`:
   - `thread`: Per-conversation working memory
   - `longTerm`: Cross-session persistent user/workspace memory
-  - `bundle`: Shared specialist bundle knowledge context
+  - `bundle`: Include publisher knowledge and the reference playbook in chat, widgets, reference lookups and evaluations. `false` keeps the files available for editing and export only. Skills, templates and personal memory are independent. Older uploads without the flag retain their references; republish the manifest to apply `false`.
 - `capabilities` — **Tier 1** built-in platform capabilities & user-owned connectors:
+  - `teamMembers`: Controls who this specialist may ask for help in Chat. Omit it, set `false` or use `[]` for nobody. Set `true` for any eligible hire, or choose up to 100 distinct specialist IDs, e.g. `"teamMembers": ["spec_example_designer"]`. Use actual IDs from Studio, not names or slugs. A full replacement manifest without this field turns it off. The customer must already have hired the helper and confirm each brief and usage estimate. This setting does not enable incoming work, hire anyone or authorize payment.
   - `connectors`: Generic string array of platform Composio/MCP connector keys (e.g. `["gmail", "google_drive", "facebook", "instagram", "meta_ads", "google_search_console", "google_analytics", "imap_smtp"]`). Users connect accounts once in AgenticOS Chat `/tools` and toggle per specialist; specialists never see raw credentials or OAuth tokens, and destructive write actions require locked per-action approval.
   - `memory`: Enable persistent specialist memory (`boolean`)
   - `webBrowsing`: Enable generic Tier 1 `web_search` and SSRF-guarded `fetch_url` tools (`boolean`, opt-in default `false`)
+  - `codeMode`: Enable sandboxed `run_js` Code Mode (`boolean`, defaults to `true` when the runtime worker loader is available; set `false` to opt out). Exposes `tools.list()`, `tools.describe()`, `tools.call()`, and `tools.batch()` in a zero-network isolate over read-only specialist `tools`, read-only `functions`, `web_search`/`fetch_url`, `load_skill`, `read_reference`, and built-in read tools while keeping write, approval, surface, and Canvas tools top-level. Supported with full parity in `eval` and Partner Studio live evals.
   - `interactiveCanvas`: Allow interactive HTML/A2UI canvas previews (`boolean`, defaults to `true`)
   - `actionCards`: Allow structured inline action cards in chat (`boolean`, defaults to `true`)
   - `audioCapture`: Enable inline live mic capture & audio file ASR card (`boolean`, defaults to `false`)
@@ -839,7 +1062,7 @@ Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive C
   - `websitePublishing`: Allow publishing generated static HTML sites (`boolean`, defaults to `false`)
   - `fileReading`: Controls non-image document/text attachment extraction (`boolean`, defaults to `true` at runtime)
   - `reminders`: Enable scheduled reminders & recurring checks (`boolean`, defaults to `false`)
-  - `productCards` / `structuredRecords` / `customSkills`: Optional capability toggles for verified product cards, persistent sidebar records, and user custom skills
+  - `productCards` / `structuredRecords` / `appStorage` / `customSkills`: Optional capability toggles for verified product cards, persistent sidebar records, per-user Specialist DO SQLite (`app-storage/v1` with declarative `storage` descriptor + migrations), and user custom skills
   - _Legacy connector booleans (100% backward-compatible with `capabilities.connectors[]`):_ `email`, `googleDrive`, `socialMedia`, `metaAds`, `searchConsole`, `analytics`
 - `evalsFile` — Path to the JSON evaluation suite executed by `eval` and `publish`
 
@@ -865,33 +1088,46 @@ The model can call `propose_host_action` with `{ name, arguments }` only in widg
 
 The **site**, not the model, must authorize the operation. Resolve IDs locally and never execute code or navigate to arbitrary URLs from arguments. For changes, require `requiresConfirmation: true` in the handler, show the proposed change in a native site dialog, then revalidate before submitting. The widget minimizes for this dialog and reopens on resolution unless `minimize: true` is returned. Use server-side idempotency for operations that must survive retries.
 
+### Visual & Avatar Standards (Option A)
+
+AgenticOS Chat uses a single unified cool-zinc visual system (**Option A**), auto-injected into Canvas and Mini-App iframes via `/canvas-tokens.css` (and injected automatically by `agenticos dev`):
+
+- **Core Tokens:** `--color-paper: #fafafa` (page background), `--color-panel: #ffffff` (cards/sheets), `--color-panel-subtle: #f4f4f5` (table headers/chips), `--color-ink: #18181b` (primary text), `--color-ink-soft: #52525b` (secondary text), `--color-line: #e7e7ea` (hairline borders), `--color-act: #f5b544` (action gold), `--color-green-dark: #0e8a5f`, `--color-amber: #b26b00`. Do not use legacy warm-stone hexes (`#f8f8f5`, `#f6f6f3`, `#faf8f5`, `#f7f6f3`).
+- **Responsive & Bilingual:** Support both `en` and `zh-HK` via `window.agenticosCanvas.locale`, stack cleanly at `360px` narrow sidebar panel widths as well as desktop, use `font-variant-numeric: tabular-nums` for numbers, and include `@media print` rules for printable deliverables.
+- **Chat Chrome Freeze:** Never duplicate the host titlebar, version picker, share button, chat composer, job history list, or fake platform approval dialogs inside HTML templates or `app/index.html`.
+- **Avatar Standard:** Upload a square `512×512` raster PNG or WebP image (`>= 256×256` minimum, max 2 MiB; SVGs are rejected) with a centered subject safe for `26px`, `36px`, and `96px` circular crops and zero embedded text or logos.
+
 ### Choosing a Chat surface
 
-Chat provides the conversation, composer, panel controls and approval prompts. Customize the work inside that frame. Choose the smallest surface that fits the task:
+The specialist owns the work, not the Chat window. A new specialist should ship through its bundle without a portal change. Choose the smallest surface that lets the user finish the task:
 
-- **Conversation:** answer in text, use an action card for structured input or show a compact diagram inline. Link to a larger result instead of repeating it in every reply.
-- **Canvas document:** use a [data-driven template](#data-driven-canvas-templates) for a report, deck or content calendar. Open long documents in the panel. Update the current document when the user asks for a revision.
-- **Mini-App:** bundle an editor in `miniApp` when users need a reusable tool, such as a PDF editor. Keep its tabs and project picker inside the app. Set `autoOpen` only when the editor is the natural starting point. The same specialist can also produce Canvas documents.
+- **Conversation:** answer in text when no interaction is needed. Use `render_surface` for structured input, tables and comparisons, not for platform approvals. Reserve inline Canvas for a compact interactive visual that belongs in the message.
+- **Deliverable:** for a report, deck or content pack, enable `capabilities.interactiveCanvas`, list the files in `templates` and use a panel. Prefer a [data-driven template](#data-driven-canvas-templates) for repeatable work. Revise the current artifact instead of republishing a new copy into each turn.
+  Chat lists the latest version of each recent panel alongside generated media and signed-in users’ projects in **More → Recent work**, even after New chat. Give each document a descriptive title. Chat uses the specialist’s capabilities to open supported projects and keeps history separate from export availability. Do not depend on a replayed turn, add your own history button or use inline content for a deliverable users need to reopen.
+- **Workspace:** for a reusable editor with its own tools or navigation, bundle one Mini-App under `miniApp` (see the Tier 2 sandbox bridge above). A specialist can also publish deliverables. Set `autoOpen` only if opening the editor is the usual first step; the host decides when there is room.
 
-For example, run `agenticos init report-studio --template canvas-report` and merge these fields into the generated `agenticos.specialist.json`:
+For example, a content planner can declare:
 
 ```json
 {
-  "templates": ["templates/report.html"],
-  "capabilities": { "interactiveCanvas": true },
+  "templates": ["templates/monthly-content-pack.html"],
   "canvas": {
     "defaultDisplay": "panel",
-    "inlineMaxHeightPx": 420,
-    "theme": "editorial"
+    "theme": "editorial",
+    "inlineMaxHeightPx": 420
   }
 }
 ```
 
-`canvas.defaultDisplay` accepts `panel`, `inline` or `auto`. `inlineMaxHeightPx` controls the inline preview, not the panel (220–520 pixels). Choose `editorial` or `custom` for `theme`. Optional `canvas.tokens` entries `accent`, `paper` and `ink` use `#RRGGBB` colors.
+`canvas.defaultDisplay` accepts `panel`, `inline` or `auto`; an explicit display on the publish call takes precedence. `inlineMaxHeightPx` is an integer from 220 to 520. `theme` accepts `editorial` or `custom`; optional `tokens` are `accent`, `paper` and `ink` hex colors. These are content settings, not controls over the surrounding Chat UI.
 
-Keep actions such as **Copy caption** or **Download CSV** beside the content. Do not duplicate Chat's version picker, share menu or composer. A connector makes a tool available; it does not add a permanent workspace tab or authorize an action. Use the sandbox bridge and leave approval and confirmation to the host.
+Full projects appear as **Open in Canvas** links. To offer **Preview inline** for a versioned HTML panel, put `<meta name="canvas-preview" content="inline">` first inside `<head>` (after optional UTF-8 charset and viewport tags). Only the latest matching result offers a preview, up to 460px high. Opening Canvas ends the preview; closing Canvas leaves the link. Use `display: "inline"` for short interactions that should run directly in the conversation.
 
-Run `agenticos validate` in the project directory, then use `agenticos dev` to try the content at narrow and wide widths. In Chat, check that users can close and reopen the work and recover from a disconnected account without losing their draft.
+In Chat, `window.agenticosCanvas?.artifact` supplies `{ id, version, inline, canDraft }` when the host provides private storage. Include the ID and version in your `storage` key and save compact JSON at checkpoints, not on animation frames. Handle missing storage and failed requests. Shares and standalone downloads do not provide this private context. Only when `canDraft` is true, a user action can call `agenticosCanvas.sendAction("composer.draft", { text })` with up to 1,000 characters. Chat adds it to the composer for review without sending a turn.
+
+Keep task actions such as **Copy caption** or **Download CSV** next to the work. Do not repeat the host's title bar, version selector, sharing controls, composer or job history. Use the sandbox bridge for supported interactions. A connector enables a tool, not a permanent tab or permission to act. Never simulate a platform approval or a successful receipt inside the content.
+
+Test with the panel narrow and wide, with the connector disconnected, and after closing and reopening the work. Make sure a completed result is easy to reopen from the conversation without duplicating the editor there.
 
 ### Data-driven Canvas templates
 

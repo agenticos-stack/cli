@@ -15,7 +15,10 @@ import {
   type SpecialistManifest,
 } from "../manifest.js";
 import { bundlePartnerFunction } from "../function-bundler.js";
+import { validateReleaseNotesContent } from "../release-notes.js";
+import { validateSandboxHtml } from "../sandbox-html-validator.js";
 import { scanFilesForSecurityIssues, type SecurityFinding } from "../security.js";
+import { APP_STORAGE_LIMITS, resolveSpecialistStorage } from "../storage.js";
 import { resolveCompiledFunctionEntry } from "../ts-function.js";
 import { evalSuiteSchema } from "./eval.js";
 
@@ -48,6 +51,128 @@ function tryReadContainedFile(
     errors.push(error instanceof Error ? error.message : String(error));
     return null;
   }
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset]! << 24) >>> 0) +
+    ((bytes[offset + 1]! << 16) >>> 0) +
+    ((bytes[offset + 2]! << 8) >>> 0) +
+    bytes[offset + 3]!
+  );
+}
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset]! << 8) | bytes[offset + 1]!;
+}
+
+/**
+ * Parse pixel dimensions from PNG (IHDR), WebP (VP8 / VP8L / VP8X), or JPEG (SOF) headers
+ * using pure byte inspection with zero external dependencies.
+ */
+export function parseRasterImageDimensions(
+  bytes: Uint8Array,
+): { width: number; height: number } | null {
+  // PNG: 8-byte signature + length (4) + "IHDR" (4) + width (4 BE) + height (4 BE)
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a &&
+    bytes[12] === 0x49 &&
+    bytes[13] === 0x48 &&
+    bytes[14] === 0x44 &&
+    bytes[15] === 0x52
+  ) {
+    const width = readUint32BE(bytes, 16);
+    const height = readUint32BE(bytes, 20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // WebP: RIFF....WEBP + chunk FourCC at offset 12..15
+  if (
+    bytes.length >= 25 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const c0 = bytes[12];
+    const c1 = bytes[13];
+    const c2 = bytes[14];
+    const c3 = bytes[15];
+    // VP8X
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58 && bytes.length >= 30) {
+      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
+      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    // VP8L
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x4c && bytes[20] === 0x2f) {
+      const bits = (bytes[21]! | (bytes[22]! << 8) | (bytes[23]! << 16) | (bytes[24]! << 24)) >>> 0;
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >>> 14) & 0x3fff) + 1;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    // VP8 (lossy)
+    if (
+      c0 === 0x56 &&
+      c1 === 0x50 &&
+      c2 === 0x38 &&
+      c3 === 0x20 &&
+      bytes.length >= 30 &&
+      bytes[23] === 0x9d &&
+      bytes[24] === 0x01 &&
+      bytes[25] === 0x2a
+    ) {
+      const width = (bytes[26]! | (bytes[27]! << 8)) & 0x3fff;
+      const height = (bytes[28]! | (bytes[29]! << 8)) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    return null;
+  }
+
+  // JPEG: SOI (FF D8) followed by marker segments until SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 1 < bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset]!;
+      offset += 1;
+      if (marker === 0xd9 || marker === 0xda) break; // EOI or SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (offset + 2 > bytes.length) break;
+      const segmentLength = readUint16BE(bytes, offset);
+      if (segmentLength < 2 || offset + segmentLength > bytes.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && segmentLength >= 7) {
+        const height = readUint16BE(bytes, offset + 3);
+        const width = readUint16BE(bytes, offset + 5);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += segmentLength;
+    }
+  }
+
+  return null;
 }
 
 export const MAX_BUNDLE_UPLOAD_BYTES = 900 * 1024;
@@ -327,6 +452,15 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
 
   validateDeclaredToolEndpoints(loaded.manifest, errors);
 
+  if (loaded.manifest.releaseNotes) {
+    const releaseNotesCheck = validateReleaseNotesContent(
+      loaded.manifest.releaseNotes,
+      "manifest.releaseNotes",
+    );
+    errors.push(...releaseNotesCheck.errors);
+    warnings.push(...releaseNotesCheck.warnings);
+  }
+
   const summaryLength = loaded.manifest.summary.trim().length;
   if (summaryLength > 200) {
     warnings.push(
@@ -335,8 +469,18 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   }
 
   const externalHosts = new Set<string>();
+  const placeholderToolNames: string[] = [];
+  let endpointToolCount = 0;
   for (const tool of loaded.manifest.tools) {
-    if (typeof tool === "string" || !tool.endpoint) continue;
+    if (typeof tool === "string") {
+      placeholderToolNames.push(tool);
+      continue;
+    }
+    if (!tool.endpoint) {
+      placeholderToolNames.push(tool.name);
+      continue;
+    }
+    endpointToolCount += 1;
     try {
       const probeUrl = tool.endpoint.replace(/\{[a-zA-Z0-9_.-]+\}/g, "probe");
       const parsed = new URL(probeUrl);
@@ -346,6 +490,16 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     } catch {
       // Invalid endpoint already reported by validateDeclaredToolEndpoints.
     }
+  }
+  if (placeholderToolNames.length > 0) {
+    warnings.push(
+      `Manifest declares endpoint-less placeholder tool(s) (${placeholderToolNames.join(", ")}). Remove unused placeholder entries from tools[] (use tools: []) or migrate logic to Tier 2 bundled functions[].`,
+    );
+  }
+  if (endpointToolCount > 0 && (loaded.manifest.functions ?? []).length === 0) {
+    warnings.push(
+      `Manifest declares ${endpointToolCount} Tier 3 external tool(s) with no Tier 2 bundled functions[]. Prefer bundled functions[] (isolated V8 with optional allowedHosts) unless private backends, webhooks, or heavy stateful compute require an external endpoint.`,
+    );
   }
   for (const fn of loaded.manifest.functions ?? []) {
     for (const rawHost of fn.allowedHosts ?? []) {
@@ -391,6 +545,11 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     }
   }
 
+  if (!loaded.manifest.memory.bundle && loaded.manifest.knowledge?.length) {
+    warnings.push(
+      "memory.bundle is false: knowledge files will be uploaded but unavailable in chat and evaluations.",
+    );
+  }
   for (const kbPath of loaded.manifest.knowledge ?? []) {
     const kbContent = tryReadContainedFile(loaded.rootDir, kbPath, "knowledge", errors);
     if (kbContent !== null) {
@@ -404,6 +563,11 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     const tplContent = tryReadContainedFile(loaded.rootDir, tplPath, "template", errors);
     if (tplContent !== null) {
       validateCanvasTemplateHtml(tplPath, tplContent, errors);
+      if (/\.html?$/i.test(tplPath)) {
+        const sandboxCheck = validateSandboxHtml(tplContent, "template", tplPath);
+        for (const diag of sandboxCheck.errors) errors.push(diag.message);
+        for (const diag of sandboxCheck.warnings) warnings.push(diag.message);
+      }
       filesChecked.push(tplPath);
       filesToScan.push({ file: tplPath, content: tplContent });
       bundleTextFiles.push({ file: tplPath, content: tplContent });
@@ -543,6 +707,13 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
           `Mini-App "${loaded.manifest.miniApp.entry}" must be between 1 and ${SPECIALIST_MINI_APP_MAX_BYTES} bytes (got ${miniAppBytes}).`,
         );
       }
+      const sandboxCheck = validateSandboxHtml(
+        miniAppContent,
+        "mini-app",
+        loaded.manifest.miniApp.entry,
+      );
+      for (const diag of sandboxCheck.errors) errors.push(diag.message);
+      for (const diag of sandboxCheck.warnings) warnings.push(diag.message);
       filesChecked.push(loaded.manifest.miniApp.entry);
       filesToScan.push({ file: loaded.manifest.miniApp.entry, content: miniAppContent });
       bundleTextFiles.push({ file: loaded.manifest.miniApp.entry, content: miniAppContent });
@@ -591,6 +762,28 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     }
   }
 
+  if (loaded.manifest.storage) {
+    const resolvedStorage = resolveSpecialistStorage(loaded.manifest.storage, (relPath, label) =>
+      tryReadContainedFile(loaded.rootDir, relPath, label, errors),
+    );
+    for (const storageFile of resolvedStorage.files) {
+      filesChecked.push(storageFile.path);
+      filesToScan.push({ file: storageFile.path, content: storageFile.content });
+      bundleTextFiles.push({ file: storageFile.path, content: storageFile.content });
+    }
+    errors.push(...resolvedStorage.errors);
+    if (loaded.manifest.capabilities?.appStorage !== true) {
+      warnings.push(
+        'Manifest declares "storage" without capabilities.appStorage: true; set capabilities.appStorage: true to enable per-user Specialist DO SQLite at runtime.',
+      );
+    }
+  }
+  if (loaded.manifest.capabilities?.appStorage === true) {
+    warnings.push(
+      `appStorage enabled: queries use structured app-storage/v1 filters only (zero raw SQL); escaped LIKE patterns (contains/prefix/query) are capped at ${APP_STORAGE_LIMITS.likePatternBytes} UTF-8 bytes, and per-user SQLite storage is soft-capped at 16 MiB.`,
+    );
+  }
+
   if (loaded.manifest.avatar) {
     try {
       const avatarBytes = readContainedBinaryFile(loaded.rootDir, loaded.manifest.avatar, "avatar");
@@ -603,6 +796,14 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
           `Avatar "${loaded.manifest.avatar}" must be a valid PNG, JPEG, or WebP image (SVG is rejected).`,
         );
       } else {
+        const dims = parseRasterImageDimensions(avatarBytes);
+        if (dims) {
+          if (dims.width !== dims.height || dims.width < 256 || dims.height < 256) {
+            warnings.push(
+              `Avatar "${loaded.manifest.avatar}" is ${dims.width}x${dims.height}px. Use a square raster image of at least 256x256px (512x512px PNG/WebP recommended) safe for 26/36/96px circular crops.`,
+            );
+          }
+        }
         filesChecked.push(loaded.manifest.avatar);
       }
     } catch (error) {
@@ -646,6 +847,14 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
 
   const scan = scanFilesForSecurityIssues(filesToScan);
   const valid = errors.length === 0 && scan.ok;
+
+  for (const source of loaded.manifest.context?.sources ?? []) {
+    if (source.reuse === "public") {
+      warnings.push(
+        `Public context source "${source.id}" (tool "${source.tool}") requires operator approval before runtime use; unapproved public sources fail closed.`,
+      );
+    }
+  }
 
   return {
     valid,

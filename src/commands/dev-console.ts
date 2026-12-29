@@ -43,20 +43,20 @@ export function buildDevConsoleHtml(meta: {
   <style>
     :root {
       color-scheme: light;
-      --bg: #f6f6f3;
+      --bg: #fafafa;
       --panel: #ffffff;
-      --ink: #16181d;
-      --muted: #666c75;
-      --line: #e2e4e9;
-      --accent: #0f766e;
-      --accent-soft: #e6f4f1;
-      --warn-bg: #fff8e6;
-      --warn-line: #f0cf7b;
-      --warn-ink: #7a5200;
-      --err: #b42318;
-      --err-bg: #fef3f2;
-      --ok: #067647;
-      --ok-bg: #ecfdf3;
+      --ink: #18181b;
+      --muted: #52525b;
+      --line: #e7e7ea;
+      --accent: #0e8a5f;
+      --accent-soft: #d8f6e8;
+      --warn-bg: #fdf2da;
+      --warn-line: #f5b544;
+      --warn-ink: #b26b00;
+      --err: #df1b41;
+      --err-bg: #fce8ec;
+      --ok: #0e8a5f;
+      --ok-bg: #d8f6e8;
       font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     * { box-sizing: border-box; }
@@ -107,7 +107,7 @@ export function buildDevConsoleHtml(meta: {
       flex: 1; resize: none; height: 42px; padding: 9px 10px; font-size: 13px; line-height: 1.4;
       border: 1px solid var(--line); border-radius: 8px; font-family: inherit;
     }
-    .tabs { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 40px; border-bottom: 1px solid var(--line); background: #fafaf8; gap: 8px; }
+    .tabs { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 40px; border-bottom: 1px solid var(--line); background: #f4f4f5; gap: 8px; }
     .tab-group { display: flex; gap: 4px; align-items: center; }
     .tab-btn { border: none; background: transparent; padding: 6px 10px; border-radius: 6px; color: var(--muted); }
     .tab-btn.active { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
@@ -115,9 +115,9 @@ export function buildDevConsoleHtml(meta: {
     .hidden { display: none !important; }
     .banner { padding: 8px 12px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); color: var(--warn-ink); font-size: 12px; }
     iframe { flex: 1; width: 100%; border: 0; background: #fff; }
-    pre.code { flex: 1; margin: 0; padding: 12px; overflow: auto; font-size: 12px; background: #16181d; color: #e6edf3; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    pre.code { flex: 1; margin: 0; padding: 12px; overflow: auto; font-size: 12px; background: #18181b; color: #f4f4f5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .trace-scroll { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-    .trace-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #fafaf8; font-size: 12px; }
+    .trace-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #fafafa; font-size: 12px; }
     .trace-row { display: flex; justify-content: space-between; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
     .trace-row:last-child { border-bottom: 0; }
     .empty { color: var(--muted); font-size: 13px; padding: 24px; text-align: center; }
@@ -187,7 +187,8 @@ export function buildDevConsoleHtml(meta: {
   </main>
   <script>
     (function () {
-      const SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline' https:; img-src data: blob: https:; media-src data: blob: 'self' https:; font-src data: https:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+      const SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline' 'self' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline' 'self'; img-src data: blob: 'self' https:; media-src data: blob: 'self' https:; font-src data: 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+      const OPTION_A_TOKENS_STYLE = '<style id="agenticos-canvas-tokens">:root{color-scheme:light;--color-paper:#fafafa;--color-paper-2:#f0f0f1;--color-panel:#ffffff;--color-panel-subtle:#f4f4f5;--color-ink:#18181b;--color-ink-soft:#52525b;--color-ink-faint:#71717a;--color-ink-muted:#71717a;--color-line:#e7e7ea;--color-line-strong:#d9d9de;--color-act:#f5b544;--color-act-hover:#e09a2e;--color-act-press:#c9851f;--color-act-ink:#1a1a1a;--color-green:#15b079;--color-green-dark:#0e8a5f;--color-green-soft:#d8f6e8;--color-amber:#b26b00;--color-amber-soft:#fdf2da;--color-red:#df1b41;--color-red-soft:#fce8ec;--paper:var(--color-paper);--surface:var(--color-panel);--ink:var(--color-ink);--muted:var(--color-ink-soft);--line:var(--color-line);--accent:var(--color-act);}</style>';
       const INITIAL_HAS_MINI_APP = ${hasInitialMiniApp ? "true" : "false"};
       const messagesEl = document.getElementById("messages");
       const chatForm = document.getElementById("chatForm");
@@ -232,22 +233,260 @@ export function buildDevConsoleHtml(meta: {
       let miniAppReady = false;
       let pendingHostMessage = null;
       let turnSeq = 0;
+      const devDbState = { rowsByTable: Object.create(null), seq: 0, revision: 1 };
 
-      function buildSandboxBridgeScript(token, locale, assets) {
+      function devDbError(code, message) {
+        const err = new Error(message);
+        err.code = code;
+        return err;
+      }
+
+      function devDbUtf8Bytes(str) {
+        return new TextEncoder().encode(String(str)).byteLength;
+      }
+
+      function devDbEscapeLike(val) {
+        return String(val).replace(/([\\\\%_])/g, "\\\\$1");
+      }
+
+      function devDbSchema() {
+        const schema = miniAppMeta && miniAppMeta.storageSchema;
+        if (!schema) {
+          return {
+            roleId: ${JSON.stringify(meta.roleId)},
+            schemaVersion: 1,
+            defaultTable: null,
+            revision: devDbState.revision,
+            tables: [],
+            databaseBytes: devDbUtf8Bytes(JSON.stringify(devDbState.rowsByTable)),
+            maxDatabaseBytes: 16 * 1024 * 1024,
+          };
+        }
+        return Object.assign({}, schema, {
+          revision: devDbState.revision,
+          databaseBytes: devDbUtf8Bytes(JSON.stringify(devDbState.rowsByTable)),
+          maxDatabaseBytes: 16 * 1024 * 1024,
+        });
+      }
+
+      function devDbResolveTable(explicit) {
+        const schema = devDbSchema();
+        const table = (typeof explicit === "string" && explicit.trim()) ? explicit.trim() : schema.defaultTable;
+        if (!table) throw devDbError("unknown_table", "Table name is required.");
+        if (schema.tables.length > 0 && !schema.tables.some((t) => t.name === table)) {
+          throw devDbError("unknown_table", "Unknown table: " + table);
+        }
+        if (!devDbState.rowsByTable[table]) devDbState.rowsByTable[table] = [];
+        return table;
+      }
+
+      function devDbFieldValue(rec, field) {
+        if (field === "id") return rec.id;
+        if (field === "revision") return rec.revision;
+        if (field === "created_at") return rec.createdAt;
+        if (field === "updated_at") return rec.updatedAt;
+        return rec.values ? rec.values[field] : undefined;
+      }
+
+      function devDbFilterRows(table, filters, queryText) {
+        const list = (devDbState.rowsByTable[table] || []).slice();
+        const activeFilters = Array.isArray(filters) ? filters : [];
+        if (activeFilters.length > 32) throw devDbError("invalid_filter", "Too many filters (max 32).");
+        for (const f of activeFilters) {
+          if (f && (f.op === "contains" || f.op === "prefix")) {
+            const pattern = f.op === "contains" ? ("%" + devDbEscapeLike(f.value) + "%") : (devDbEscapeLike(f.value) + "%");
+            if (devDbUtf8Bytes(pattern) > 48) {
+              throw devDbError("invalid_filter", "Escaped LIKE pattern exceeds 48-byte limit.");
+            }
+          }
+        }
+        if (typeof queryText === "string" && queryText.trim()) {
+          if (devDbUtf8Bytes("%" + devDbEscapeLike(queryText.trim()) + "%") > 48) {
+            throw devDbError("invalid_query", "Escaped search query pattern exceeds 48-byte limit.");
+          }
+        }
+        return list.filter((rec) => {
+          for (const f of activeFilters) {
+            if (!f || typeof f.field !== "string") continue;
+            const v = devDbFieldValue(rec, f.field);
+            if (f.op === "eq") { if (v !== f.value) return false; }
+            else if (f.op === "contains") { if (typeof v !== "string" || !v.toLowerCase().includes(String(f.value).toLowerCase())) return false; }
+            else if (f.op === "prefix") { if (typeof v !== "string" || !v.toLowerCase().startsWith(String(f.value).toLowerCase())) return false; }
+            else if (f.op === "gte") { if (v === null || v === undefined || v < f.value) return false; }
+            else if (f.op === "lte") { if (v === null || v === undefined || v > f.value) return false; }
+            else if (f.op === "in") { if (!Array.isArray(f.value) || !f.value.includes(v)) return false; }
+            else if (f.op === "has") { if (!Array.isArray(v) || !v.includes(f.value)) return false; }
+          }
+          if (typeof queryText === "string" && queryText.trim()) {
+            const needle = queryText.trim().toLowerCase();
+            const vals = Object.values(rec.values || {});
+            const matched = vals.some((val) => typeof val === "string" && val.toLowerCase().includes(needle));
+            if (!matched) return false;
+          }
+          return true;
+        });
+      }
+
+      function executeDevDbOp(op, req) {
+        if (!miniAppMeta || !miniAppMeta.appStorage) {
+          throw devDbError("forbidden", "Host database bridge is unavailable (enable capabilities.appStorage and declare storage).");
+        }
+        const r = req && typeof req === "object" ? req : {};
+        if (op === "schema") return devDbSchema();
+        if (op === "query") {
+          const table = devDbResolveTable(r.table);
+          let rows = devDbFilterRows(table, r.filters, r.query);
+          const sortField = (r.sort && r.sort.field) || "created_at";
+          const dir = r.sort && r.sort.direction === "asc" ? 1 : -1;
+          rows.sort((a, b) => {
+            const av = devDbFieldValue(a, sortField);
+            const bv = devDbFieldValue(b, sortField);
+            if (av === bv) return 0;
+            if (av === null || av === undefined) return 1;
+            if (bv === null || bv === undefined) return -1;
+            return av < bv ? -dir : dir;
+          });
+          const total = rows.length;
+          const limit = typeof r.limit === "number" && r.limit >= 1 ? Math.min(100, Math.floor(r.limit)) : 25;
+          const offset = typeof r.cursor === "string" && /^\\d+$/.test(r.cursor) ? Number(r.cursor) : 0;
+          const page = rows.slice(offset, offset + limit);
+          const nextCursor = offset + limit < total ? String(offset + limit) : null;
+          return { table, records: page, total, nextCursor };
+        }
+        if (op === "aggregate") {
+          const table = devDbResolveTable(r.table);
+          const rows = devDbFilterRows(table, r.filters, r.query);
+          const groupBy = Array.isArray(r.groupBy) ? r.groupBy.slice(0, 2) : [];
+          const sums = Array.isArray(r.sums) ? r.sums.slice(0, 16) : [];
+          const buckets = new Map();
+          for (const rec of rows) {
+            const keyObj = {};
+            for (const g of groupBy) keyObj[g] = devDbFieldValue(rec, g) ?? null;
+            const k = JSON.stringify(keyObj);
+            let entry = buckets.get(k);
+            if (!entry) {
+              const initSums = {};
+              for (const s of sums) initSums[s] = 0;
+              entry = { key: keyObj, count: 0, sums: initSums };
+              buckets.set(k, entry);
+            }
+            entry.count += 1;
+            for (const s of sums) {
+              const n = devDbFieldValue(rec, s);
+              if (typeof n === "number" && Number.isFinite(n)) entry.sums[s] += n;
+            }
+          }
+          return { table, groups: [...buckets.values()], truncated: false };
+        }
+        if (op === "get") {
+          const table = devDbResolveTable(r.table);
+          const found = (devDbState.rowsByTable[table] || []).find((x) => x.id === r.id) || null;
+          return { table, record: found };
+        }
+        if (op === "create") {
+          const table = devDbResolveTable(r.table);
+          const now = Date.now();
+          const id = (typeof r.id === "string" && r.id.trim()) ? r.id.trim() : ("dev_rec_" + (++devDbState.seq));
+          const list = devDbState.rowsByTable[table];
+          if (list.some((x) => x.id === id)) throw devDbError("record_exists", "Record already exists: " + id);
+          const rec = { id, revision: 1, createdAt: now, updatedAt: now, values: Object.assign({}, r.data || r.values || {}) };
+          list.push(rec);
+          devDbState.revision += 1;
+          return { table, record: rec };
+        }
+        if (op === "update") {
+          const table = devDbResolveTable(r.table);
+          const list = devDbState.rowsByTable[table];
+          const idx = list.findIndex((x) => x.id === r.id);
+          if (idx === -1) throw devDbError("record_not_found", "Record not found: " + r.id);
+          const cur = list[idx];
+          if (r.expectedRevision !== undefined && cur.revision !== r.expectedRevision) {
+            throw devDbError("revision_conflict", "Expected revision " + r.expectedRevision + " but found " + cur.revision);
+          }
+          const updated = {
+            id: cur.id,
+            revision: cur.revision + 1,
+            createdAt: cur.createdAt,
+            updatedAt: Date.now(),
+            values: Object.assign({}, cur.values, r.data || r.values || {}),
+          };
+          list[idx] = updated;
+          devDbState.revision += 1;
+          return { table, record: updated };
+        }
+        if (op === "delete") {
+          const table = devDbResolveTable(r.table);
+          const list = devDbState.rowsByTable[table];
+          const idx = list.findIndex((x) => x.id === r.id);
+          if (idx === -1) throw devDbError("record_not_found", "Record not found: " + r.id);
+          const cur = list[idx];
+          if (r.expectedRevision !== undefined && cur.revision !== r.expectedRevision) {
+            throw devDbError("revision_conflict", "Expected revision " + r.expectedRevision + " but found " + cur.revision);
+          }
+          list.splice(idx, 1);
+          devDbState.revision += 1;
+          return { table, record: cur };
+        }
+        if (op === "batch") {
+          const ops = Array.isArray(r.operations) ? r.operations : [];
+          const backup = JSON.parse(JSON.stringify(devDbState.rowsByTable));
+          const backupRev = devDbState.revision;
+          try {
+            const results = ops.map((item) => {
+              const out = executeDevDbOp(item.op, item);
+              return Object.assign({ op: item.op }, out);
+            });
+            return { results };
+          } catch (err) {
+            devDbState.rowsByTable = Object.assign(Object.create(null), backup);
+            devDbState.revision = backupRev;
+            throw err;
+          }
+        }
+        if (op === "snapshot") {
+          const schema = devDbSchema();
+          return {
+            version: "app-storage-snapshot/v1",
+            schemaVersion: schema.schemaVersion,
+            defaultTable: schema.defaultTable,
+            tables: schema.tables,
+            rows: JSON.parse(JSON.stringify(devDbState.rowsByTable)),
+          };
+        }
+        if (op === "reset") {
+          const schema = devDbSchema();
+          const cleared = Object.keys(devDbState.rowsByTable);
+          devDbState.rowsByTable = Object.create(null);
+          devDbState.revision += 1;
+          return { reset: true, tablesCleared: cleared, schemaVersion: schema.schemaVersion };
+        }
+        throw devDbError("unknown_operation", "Unknown database operation: " + String(op));
+      }
+
+      function buildSandboxBridgeScript(token, locale, assets, artifactMeta) {
         const safeToken = JSON.stringify(String(token || ""));
         const safeLocale = JSON.stringify(locale === "zh-HK" ? "zh-HK" : "en");
         const safeAssets = JSON.stringify(assets && typeof assets === "object" ? assets : {});
+        const safeArtifact = JSON.stringify(
+          artifactMeta && typeof artifactMeta === "object"
+            ? artifactMeta
+            : { id: "dev_artifact", version: 1, inline: false, canDraft: true },
+        );
         const closeTag = "</" + "script>";
         return "<script>(function(){"
           + "var token=" + safeToken + ";"
           + "var activeLocale=" + safeLocale + ";"
           + "var activeAssets=Object.freeze(" + safeAssets + ");"
+          + "var activeArtifact=Object.freeze(" + safeArtifact + ");"
           + "var hostListeners=[];"
           + "var pendingHostMessages=[];"
           + "var reqSeq=0;"
           + "var pendingStorage=Object.create(null);"
+          + "var pendingDb=Object.create(null);"
           + "var pendingFn=Object.create(null);"
           + "var pendingAsset=Object.create(null);"
+          + "var pendingMedia=Object.create(null);"
+          + "var pendingCopy=Object.create(null);"
           + "function sendAction(action,actionPayload,label){"
           + "if(typeof action!=='string')return;"
           + "var cleanAction=action.trim();"
@@ -263,6 +502,27 @@ export function buildDevConsoleHtml(meta: {
           + "if(safePayload)msg.payload=safePayload;"
           + "window.parent.postMessage(msg,'*');"
           + "}"
+          + "}"
+          + "function reportResult(result){"
+          + "if(window.parent&&window.parent!==window){"
+          + "window.parent.postMessage({type:'agenticos:canvas-result',token:token,result:result},'*');"
+          + "}"
+          + "}"
+          + "function copyText(text){"
+          + "if(typeof text!=='string'||!text.length||text.length>200000)return Promise.resolve(false);"
+          + "return new Promise(function(resolve){"
+          + "var reqId='cp_'+(++reqSeq);"
+          + "pendingCopy[reqId]=resolve;"
+          + "window.parent.postMessage({type:'agenticos:canvas-copy',token:token,requestId:reqId,text:text},'*');"
+          + "});"
+          + "}"
+          + "function renderMedia(input){"
+          + "return new Promise(function(resolve,reject){"
+          + "if(!window.parent||window.parent===window){reject(new Error('Host media bridge is unavailable.'));return;}"
+          + "var reqId='md_'+(++reqSeq);"
+          + "pendingMedia[reqId]={resolve:resolve,reject:reject};"
+          + "window.parent.postMessage({type:'agenticos:canvas-media',token:token,requestId:reqId,input:input},'*');"
+          + "});"
           + "}"
           + "function sendStorage(op,key,value){"
           + "return new Promise(function(resolve,reject){"
@@ -282,6 +542,27 @@ export function buildDevConsoleHtml(meta: {
           + "create:function(inp){var now=Date.now();var rec={id:'dev_art_'+(devArtifactSeq++),roleId:'dev',kind:(inp&&inp.kind)||'record',title:(inp&&inp.title)||'Untitled',summary:(inp&&inp.summary)||'',status:(inp&&inp.status)||'draft',data:(inp&&inp.data)||{},version:1,createdAt:now,updatedAt:now};devArtifacts.unshift(rec);return Promise.resolve(rec);},"
           + "patch:function(id,patch){var r=devArtifacts.find(function(x){return x.id===id;});if(!r)return Promise.reject(new Error('Not found'));if(patch&&patch.title)r.title=patch.title;if(patch&&patch.summary!==undefined)r.summary=patch.summary;if(patch&&patch.status)r.status=patch.status;if(patch&&patch.data)r.data=Object.assign({},r.data,patch.data);r.version+=1;r.updatedAt=Date.now();return Promise.resolve(r);},"
           + "delete:function(id){var i=devArtifacts.findIndex(function(x){return x.id===id;});if(i===-1)return Promise.resolve({deleted:false,id:id});devArtifacts.splice(i,1);return Promise.resolve({deleted:true,id:id});}"
+          + "});"
+          + "function sendDb(op,req){"
+          + "return new Promise(function(resolve,reject){"
+          + "var reqId='db_'+(++reqSeq);"
+          + "pendingDb[reqId]={resolve:resolve,reject:reject};"
+          + "var msg={type:'agenticos:canvas-db',token:token,requestId:reqId,op:op};"
+          + "if(req!==undefined)msg.req=req;"
+          + "window.parent.postMessage(msg,'*');"
+          + "});"
+          + "}"
+          + "var dbApi=Object.freeze({"
+          + "schema:function(){return sendDb('schema');},"
+          + "query:function(r,o){return sendDb('query',typeof r==='string'?Object.assign({table:r},o&&typeof o==='object'?o:{}):(r&&typeof r==='object'?r:{}));},"
+          + "aggregate:function(r,o){return sendDb('aggregate',typeof r==='string'?Object.assign({table:r},o&&typeof o==='object'?o:{}):(r&&typeof r==='object'?r:{}));},"
+          + "get:function(r,id){return sendDb('get',typeof r==='string'?{table:r,id:id}:r);},"
+          + "create:function(r,d){return sendDb('create',typeof r==='string'?{table:r,data:d}:r);},"
+          + "update:function(r,id,d,rev){return sendDb('update',typeof r==='string'?Object.assign({table:r,id:id,data:d},rev!==undefined?{expectedRevision:rev}:{}):r);},"
+          + "delete:function(r,id,rev){return sendDb('delete',typeof r==='string'?Object.assign({table:r,id:id},rev!==undefined?{expectedRevision:rev}:{}):r);},"
+          + "batch:function(r){return sendDb('batch',Array.isArray(r)?{operations:r}:r);},"
+          + "snapshot:function(){return sendDb('snapshot');},"
+          + "reset:function(){return sendDb('reset');}"
           + "});"
           + "function callFunction(name,args){"
           + "return new Promise(function(resolve,reject){"
@@ -310,7 +591,7 @@ export function buildDevConsoleHtml(meta: {
           + "}"
           + "return function(){var idx=hostListeners.indexOf(fn);if(idx!==-1)hostListeners.splice(idx,1);};"
           + "}"
-          + "window.agenticosCanvas={sendAction:sendAction,onHostMessage:onHostMessage,locale:activeLocale,assets:activeAssets,fetchAsset:fetchAsset,storage:storageApi,artifacts:artifactsApi,callFunction:callFunction};"
+          + "window.agenticosCanvas={sendAction:sendAction,copyText:copyText,reportResult:reportResult,renderMedia:renderMedia,onHostMessage:onHostMessage,locale:activeLocale,artifact:activeArtifact,assets:activeAssets,fetchAsset:fetchAsset,storage:storageApi,artifacts:artifactsApi,db:dbApi,callFunction:callFunction};"
           + "window.addEventListener('message',function(event){"
           + "if(event.source!==window.parent)return;"
           + "var payload=event.data;"
@@ -319,12 +600,20 @@ export function buildDevConsoleHtml(meta: {
           + "if(payload.type==='agenticos:canvas-storage-result'&&pendingStorage[payload.requestId]){"
           + "var p=pendingStorage[payload.requestId];delete pendingStorage[payload.requestId];"
           + "if(payload.ok)p.resolve(p.op==='get'?(payload.value===undefined?null:payload.value):undefined);else p.reject(new Error(payload.error||'Storage failed'));return;}"
+          + "if(payload.type==='agenticos:canvas-db-result'&&pendingDb[payload.requestId]){"
+          + "var pd=pendingDb[payload.requestId];delete pendingDb[payload.requestId];"
+          + "if(payload.ok)pd.resolve(payload.value===undefined?null:payload.value);else{var de=new Error(payload.error||'Database operation failed');if(typeof payload.code==='string'&&payload.code)de.code=payload.code;pd.reject(de);}return;}"
           + "if(payload.type==='agenticos:canvas-call-function-result'&&pendingFn[payload.requestId]){"
           + "var pf=pendingFn[payload.requestId];delete pendingFn[payload.requestId];"
           + "if(payload.ok)pf.resolve(payload.value===undefined?null:payload.value);else pf.reject(new Error(payload.error||'Function failed'));return;}"
           + "if(payload.type==='agenticos:canvas-fetch-asset-result'&&pendingAsset[payload.requestId]){"
           + "var pa=pendingAsset[payload.requestId];delete pendingAsset[payload.requestId];"
           + "if(payload.ok&&payload.buffer instanceof ArrayBuffer)pa.resolve(payload.buffer);else pa.reject(new Error(payload.error||'Asset fetch failed'));return;}"
+          + "if(payload.type==='agenticos:canvas-media-result'&&pendingMedia[payload.requestId]){"
+          + "var pm=pendingMedia[payload.requestId];delete pendingMedia[payload.requestId];"
+          + "if(payload.ok)pm.resolve(payload.value);else pm.reject(new Error(payload.error||'Media request failed'));return;}"
+          + "if(payload.type==='agenticos:canvas-copy-result'&&pendingCopy[payload.requestId]){"
+          + "var pc=pendingCopy[payload.requestId];delete pendingCopy[payload.requestId];pc(payload.ok===true);return;}"
           + "if(payload.type==='agenticos:host-message'){"
           + "var m=payload.message;"
           + "if(!m||typeof m!=='object'||Array.isArray(m))return;"
@@ -353,14 +642,14 @@ export function buildDevConsoleHtml(meta: {
           + "})();" + closeTag;
       }
 
-      function injectCspAndBridge(html, token, locale, assets) {
+      function injectCspAndBridge(html, token, locale, assets, artifactMeta) {
         const meta = '<meta http-equiv="Content-Security-Policy" content="' + SANDBOX_CSP + '" />';
-        const bridge = buildSandboxBridgeScript(token, locale, assets);
+        const bridge = buildSandboxBridgeScript(token, locale, assets, artifactMeta);
         const cleaned = String(html || "").replace(/<meta[^>]*http-equiv=["']?content-security-policy["']?[^>]*>/gi, "");
         if (/<head[^>]*>/i.test(cleaned)) {
-          return cleaned.replace(/<head[^>]*>/i, (m) => m + meta + bridge);
+          return cleaned.replace(/<head[^>]*>/i, (m) => m + meta + OPTION_A_TOKENS_STYLE + bridge);
         }
-        return "<!doctype html><html><head><meta charset=\\"utf-8\\" />" + meta + bridge + "</head><body>" + cleaned + "</body></html>";
+        return "<!doctype html><html><head><meta charset=\\"utf-8\\" />" + meta + OPTION_A_TOKENS_STYLE + bridge + "</head><body>" + cleaned + "</body></html>";
       }
 
       function resolveMiniAppAction(ev) {
@@ -422,7 +711,12 @@ export function buildDevConsoleHtml(meta: {
             resolvedAssets[k] = typeof v === "string" && v.startsWith("/") ? (window.location.origin + v) : v;
           }
         }
-        miniAppFrame.srcdoc = injectCspAndBridge(miniAppHtml, miniAppToken, activeLocale, resolvedAssets);
+        miniAppFrame.srcdoc = injectCspAndBridge(miniAppHtml, miniAppToken, activeLocale, resolvedAssets, {
+          id: "mini_app_" + ${JSON.stringify(meta.slug)},
+          version: 1,
+          inline: false,
+          canDraft: true,
+        });
         miniAppFrame.classList.toggle("hidden", showMiniAppSource);
         miniAppSource.classList.toggle("hidden", !showMiniAppSource);
       }
@@ -638,7 +932,12 @@ export function buildDevConsoleHtml(meta: {
             canvasEmpty.classList.add("hidden");
             canvasSource.textContent = lastHtml;
             canvasToken = "canvas-" + (++canvasNonce) + "-" + Date.now();
-            canvasFrame.srcdoc = injectCspAndBridge(lastHtml, canvasToken, activeLocale);
+            canvasFrame.srcdoc = injectCspAndBridge(lastHtml, canvasToken, activeLocale, undefined, {
+              id: typeof data.artifact.id === "string" && data.artifact.id ? data.artifact.id : ("dev_canvas_" + canvasNonce),
+              version: typeof data.artifact.version === "number" && data.artifact.version > 0 ? data.artifact.version : 1,
+              inline: false,
+              canDraft: true,
+            });
             canvasFrame.classList.toggle("hidden", showSource);
             canvasSource.classList.toggle("hidden", !showSource);
             if (Array.isArray(data.canvasSandboxWarnings) && data.canvasSandboxWarnings.length > 0) {
@@ -698,6 +997,25 @@ export function buildDevConsoleHtml(meta: {
           return;
         }
 
+        if (data.type === "agenticos:canvas-db" && typeof data.requestId === "string" && typeof data.op === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          try {
+            const value = executeDevDbOp(data.op, data.req);
+            replyTarget.postMessage({ type: "agenticos:canvas-db-result", token: replyToken, requestId: data.requestId, ok: true, value }, "*");
+          } catch (err) {
+            replyTarget.postMessage({
+              type: "agenticos:canvas-db-result",
+              token: replyToken,
+              requestId: data.requestId,
+              ok: false,
+              error: err && err.message ? err.message : "Database error",
+              ...(err && typeof err.code === "string" ? { code: err.code } : {}),
+            }, "*");
+          }
+          return;
+        }
+
         if (data.type === "agenticos:canvas-call-function" && typeof data.requestId === "string" && typeof data.name === "string") {
           const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
           const replyToken = fromMiniApp ? miniAppToken : canvasToken;
@@ -746,11 +1064,56 @@ export function buildDevConsoleHtml(meta: {
           return;
         }
 
+        if (data.type === "agenticos:canvas-media" && typeof data.requestId === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          replyTarget.postMessage(
+            {
+              type: "agenticos:canvas-media-result",
+              token: replyToken,
+              requestId: data.requestId,
+              ok: false,
+              error: "Host media bridge is unavailable in local dev preview; test private media render pilots in Chat.",
+            },
+            "*",
+          );
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-copy" && typeof data.requestId === "string" && typeof data.text === "string") {
+          const replyTarget = fromMiniApp ? miniAppFrame.contentWindow : canvasFrame.contentWindow;
+          const replyToken = fromMiniApp ? miniAppToken : canvasToken;
+          void navigator.clipboard
+            .writeText(data.text)
+            .then(() => {
+              replyTarget.postMessage({ type: "agenticos:canvas-copy-result", token: replyToken, requestId: data.requestId, ok: true }, "*");
+            })
+            .catch(() => {
+              replyTarget.postMessage({ type: "agenticos:canvas-copy-result", token: replyToken, requestId: data.requestId, ok: false }, "*");
+            });
+          return;
+        }
+
+        if (data.type === "agenticos:canvas-result") {
+          if (data.result && typeof data.result === "object") {
+            warnBanner.textContent = "Canvas result reported (" + String(data.result.mode || "graded") + "): " + JSON.stringify(data.result).slice(0, 220);
+            warnBanner.classList.remove("hidden");
+          } else {
+            warnBanner.classList.add("hidden");
+          }
+          return;
+        }
+
         if (data.type === "agenticos:canvas-action" && typeof data.action === "string") {
           const cleanAction = data.action.trim();
           if (!/^[a-zA-Z0-9_.:-]{1,80}$/.test(cleanAction)) return;
           const cleanLabel = typeof data.label === "string" && data.label.trim() ? data.label.trim().slice(0, 140) : undefined;
           const safePayload = data.payload && typeof data.payload === "object" && !Array.isArray(data.payload) ? data.payload : undefined;
+          if (cleanAction === "composer.draft" && safePayload && typeof safePayload.text === "string") {
+            promptInput.value = safePayload.text.slice(0, 1000);
+            promptInput.focus();
+            return;
+          }
           const resolved = resolveMiniAppAction({ action: cleanAction, label: cleanLabel, payload: safePayload });
           if (resolved.mode === "prefill") {
             promptInput.value = resolved.promptText;

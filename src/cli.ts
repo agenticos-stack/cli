@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readCredentials } from "./config.js";
 import { CliError, EXIT_CODES, type ExitCode } from "./errors.js";
+import { SPECIALIST_RELEASE_BUMPS, type SpecialistReleaseBump } from "./manifest.js";
 import { loginCommand } from "./commands/login.js";
 import { INIT_TEMPLATES, initCommand, type InitTemplate } from "./commands/init.js";
 import { validateCommand } from "./commands/validate.js";
@@ -51,7 +52,7 @@ export type ParsedCliInvocation = {
   version: boolean;
 };
 
-const REPEATABLE_VALUE_FLAGS = new Set(["tunnel", "origin"]);
+const REPEATABLE_VALUE_FLAGS = new Set(["tunnel", "origin", "highlight-en", "highlight-zh"]);
 
 const VALUE_FLAGS = new Set([
   "accent-color",
@@ -60,6 +61,7 @@ const VALUE_FLAGS = new Set([
   "api-url",
   "args",
   "auth-mode",
+  "bump",
   "category",
   "currency",
   "daily-token-cap",
@@ -70,6 +72,8 @@ const VALUE_FLAGS = new Set([
   "expires",
   "greeting",
   "header",
+  "highlight-en",
+  "highlight-zh",
   "host",
   "inspect-proposal",
   "label",
@@ -79,6 +83,8 @@ const VALUE_FLAGS = new Set([
   "mcp-url",
   "model",
   "name",
+  "notes-en",
+  "notes-zh",
   "origin",
   "otp",
   "port",
@@ -239,7 +245,7 @@ export function cliHelpText(): string {
     "  ratings [slug]         View owner ratings, star distribution, and anonymized buyer feedback",
     "  secrets [list|set|delete]  Manage encrypted host-pinned API secrets for a specialist",
     "  logs [slug]            View anonymized run reliability, latency, and error categories (--window, --status, --limit)",
-    "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run / --live [--judge])",
+    "  publish                Validate, eval, bundle with SHA-256, and publish (--draft / --dry-run / --live [--judge] / --bump patch|minor|major / --notes-en / --notes-zh)",
     "  pull <slug>            Download an existing specialist (Draft if present) into local files",
     '  train "<feedback>"     Send feedback to Specialist Trainer (--save-proposal <file> for review)',
     "  train --inspect-proposal <file>   Show complete before/after changes and review SHA-256",
@@ -603,12 +609,27 @@ export async function runCli(
       }
 
       case "publish": {
+        const rawBump = stringFlag(parsed.flags, "bump")?.trim().toLowerCase();
+        if (
+          rawBump !== undefined &&
+          !(SPECIALIST_RELEASE_BUMPS as readonly string[]).includes(rawBump)
+        ) {
+          throw new CliError(
+            EXIT_CODES.USAGE_ERROR,
+            `Invalid --bump "${rawBump}". Expected ${SPECIALIST_RELEASE_BUMPS.join(", ")}.`,
+          );
+        }
         const result = await publishCommand({
           dir: stringFlag(parsed.flags, "dir"),
           dryRun: boolFlag(parsed.flags, "dry-run"),
           draft: boolFlag(parsed.flags, "draft"),
           live: boolFlag(parsed.flags, "live"),
           judge: boolFlag(parsed.flags, "judge"),
+          bump: rawBump as SpecialistReleaseBump | undefined,
+          notesEn: stringFlag(parsed.flags, "notes-en"),
+          notesZh: stringFlag(parsed.flags, "notes-zh"),
+          highlightsEn: parsed.multiFlags?.["highlight-en"],
+          highlightsZh: parsed.multiFlags?.["highlight-zh"],
           apiUrl: stringFlag(parsed.flags, "api-url"),
           apiKey: stringFlag(parsed.flags, "api-key") ?? env.AGENTICOS_API_KEY,
           threshold: parseNumberFlag(parsed.flags, "threshold"),
@@ -620,6 +641,11 @@ export async function runCli(
         const warningsBlock =
           result.warnings && result.warnings.length > 0
             ? `Warnings:\n  - ${result.warnings.join("\n  - ")}\n`
+            : "";
+        const versionTag = result.version
+          ? ` v${result.version}${result.releaseNumber !== undefined ? ` (#${result.releaseNumber})` : ""}`
+          : result.releaseNumber !== undefined
+            ? ` (#${result.releaseNumber})`
             : "";
         if (parsed.json) {
           writeJson({ ok: true, command, ...result });
@@ -633,7 +659,7 @@ export async function runCli(
           );
         } else {
           io.stdout(
-            `Published "${result.slug}" (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n${warningsBlock}`,
+            `Published "${result.slug}"${versionTag} (id: ${result.specialistId}, status: ${result.status})\nPreview URL: ${result.previewUrl}\nSHA-256: ${result.bundleSha256}\n${warningsBlock}`,
           );
         }
         return EXIT_CODES.OK;

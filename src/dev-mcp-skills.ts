@@ -1,0 +1,431 @@
+import { createHash } from "node:crypto";
+import type { LoadedSpecialistBundle } from "./specialist-runtime.js";
+
+export const SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills";
+export const DEV_SKILL_URI = "skill://agenticos-specialist-dev/SKILL.md";
+
+export type DevMcpSkillResource = {
+  uri: string;
+  digest: string;
+  size: number;
+};
+
+export type DevMcpSkillEntry = {
+  uri: string;
+  frontmatter: {
+    name: string;
+    description: string;
+  };
+  resources: DevMcpSkillResource[];
+};
+
+export type DevMcpResourceDescriptor = {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+};
+
+export type DevMcpPromptDescriptor = {
+  name: string;
+  title: string;
+  description: string;
+  arguments: Array<{
+    name: string;
+    description: string;
+    required?: boolean | undefined;
+  }>;
+};
+
+const SPECIALIST_DEV_SKILL_MD = `---
+name: agenticos-specialist-dev
+description: "Authoritative developer playbook for building AgenticOS specialists: 3-tier tool architecture, Chat Portal Chrome Freeze, Option A visual tokens, zero-CDN sandbox rules, and CLI/MCP workflows."
+---
+
+# AgenticOS Specialist Development Guide
+
+Read the bundled reference sheets before modifying specialist manifests, bundled functions, Canvas templates, or Mini-Apps:
+- \`skill://agenticos-specialist-dev/references/tool-architecture.md\` — 3-tier tool hierarchy (Tier 1 capabilities -> Tier 2 bundled \`functions[]\` / \`miniApp\` / \`templates[]\` -> Tier 3 external \`tools[]\`; zero platform custom tools).
+- \`skill://agenticos-specialist-dev/references/chat-surfaces.md\` — Chat Portal Chrome Freeze, surface selection, zero-CDN sandbox CSP, and \`window.agenticosCanvas\` bridge contract.
+- \`skill://agenticos-specialist-dev/references/visual-standards.md\` — Option A cool-zinc tokens (\`/canvas-tokens.css\`), bilingual EN/\`zh-HK\` layout, \`360px\` narrow-panel responsiveness, and \`512x512\` raster avatar standards.
+
+## Recommended Local & Cloud Loop
+1. \`agenticos validate\` — Verify manifest schema, sandbox HTML, SSRF rules, secrets, and avatar dimensions.
+2. \`agenticos fn test <name> --args '{}'\` — Run Tier 2 bundled functions in a local isolated VM (add \`--live\` for Cloudflare V8).
+3. \`agenticos dev\` — Preview Chat, Mini-App, Canvas, Trace, and SEP-2640 MCP skills locally with hot-reload.
+4. \`agenticos eval --live --trace\` — Verify end-to-end grounded behavior before publishing.
+5. \`agenticos publish --draft\` & \`agenticos preview create --guest\` — Share an isolated draft preview link.
+6. \`agenticos publish\` — Submit for Marketplace review when ready.
+`;
+
+const REF_TOOL_ARCHITECTURE_MD = `# 3-Tier Specialist Tool Architecture
+
+Choose the **lowest tier** that solves the user's job. Never add specialist-specific custom tools, API routes, capability flags, or React panels to the AgenticOS platform.
+
+## Tier 1 — Platform Built-ins (\`capabilities.*\` & \`capabilities.connectors[]\`)
+- Zero partner code or hosting: \`memory\`, \`webBrowsing\`, \`codeMode\`, \`interactiveCanvas\`, \`actionCards\`, \`audioCapture\`, \`mediaGeneration\`, \`websitePublishing\`, \`fileReading\`, \`reminders\`, \`productCards\`, \`structuredRecords\`, \`customSkills\`, \`teamMembers\`.
+- User-owned accounts belong in \`capabilities.connectors[]\` (\`gmail\`, \`google_drive\`, \`facebook\`, \`instagram\`, \`meta_ads\`, \`google_search_console\`, \`google_analytics\`, \`imap_smtp\`).
+
+## Tier 2 — Agent-Bundled Primitives (Default for Specialist Logic & UI)
+- **\`functions[]\`:** Up to 8 sandboxed JS/MJS/TS/MTS modules (\`<= 256 KiB\` compiled each, \`512 KiB\` total, relative local imports auto-inlined). Direct network is disabled (\`globalOutbound: null\`); opt into up to 4 public HTTPS \`allowedHosts\` for host-pinned \`ctx.fetch\` with encrypted Partner Secrets and optional per-call \`billing\`.
+- **\`miniApp\` + \`miniApp.assets[]\`:** Self-contained \`app/*.html\` (\`<= 200 KiB\`) plus up to 16 companion R2 static/WASM assets (\`<= 2 MiB\` each, \`8 MiB\` total).
+- **\`templates[]\`:** Self-contained HTML Canvas deliverables (\`<= 120,000\` chars) or schema-backed data-driven players (\`#canvas-schema\` \`<= 8 KiB\`, \`maxItems <= 256\`).
+
+## Tier 3 — External Partner APIs / MCP (\`tools[]\`)
+- Reserve strictly for private partner databases, inbound webhooks, or heavy stateful compute exceeding Tier 2 V8 limits.
+- \`http_get\` is read-only \`GET\` over HTTPS; enforce fail-closed constant-time Bearer auth with \`agenticos secrets set\`. Never leave endpoint-less placeholder entries in \`tools[]\` (use \`tools: []\`).
+`;
+
+const REF_CHAT_SURFACES_MD = `# Chat Surfaces, Chrome Freeze & Sandbox Bridge
+
+## Chat Portal Chrome Freeze
+- Specialists own the conversation, Canvas deliverable body, and bundled Mini-App body — never the Chat portal frame.
+- Do NOT duplicate the host's titlebar, version picker, share controls, chat composer, job history list, or fake platform approval dialogs/receipts inside Canvas or Mini-App HTML.
+- Choose the smallest surface: plain conversation -> \`render_surface\` -> \`publish_canvas\` deliverable -> bundled \`miniApp\` workspace.
+
+## Zero-CDN Sandbox CSP
+- External \`<script src="https://...">\`, \`<link href="https://...">\`, and CSS \`@import\` from CDNs (\`cdn.tailwindcss.com\`, \`unpkg.com\`, \`cdn.jsdelivr.net\`) are blocked.
+- \`localStorage\`, \`sessionStorage\`, \`document.cookie\`, \`window.open()\`, \`fetch()\`, \`XMLHttpRequest\`, \`WebSocket\`, and \`EventSource\` are blocked by opaque sandbox + \`connect-src 'none'\`.
+- Avoid \`.innerHTML\` assignments with untrusted data; build DOM nodes with \`textContent\`.
+
+## \`window.agenticosCanvas\` Bridge
+- \`locale\`: \`"en"\` | \`"zh-HK"\`
+- \`artifact\`: \`{ id, version, inline, canDraft }\`
+- \`storage.get(key)\` / \`set(key, value)\` / \`delete(key)\`: per-thread KV (64 KiB cap)
+- \`artifacts.list/get/create/patch/delete\`: cross-thread records (\`capabilities.structuredRecords: true\`)
+- \`assets\` & \`fetchAsset(name)\`: R2 static/WASM companion assets
+- \`callFunction(name, args)\`: zero-LLM call to this specialist's own bundled \`functions[]\`
+- \`sendAction("composer.draft", { text })\` or \`sendAction(action, payload, label)\`
+- \`onHostMessage(handler)\`, \`copyText(text)\`, \`reportResult(summary)\`, \`renderMedia(input)\` (private pilot)
+`;
+
+const REF_VISUAL_STANDARDS_MD = `# Option A Visual & Avatar Standards
+
+## Unified Cool-Zinc Palette (\`/canvas-tokens.css\`)
+Use CSS custom properties with Option A fallbacks — never legacy warm-stone palettes (\`#f8f8f5\`, \`#f6f6f3\`, \`#faf8f5\`, \`#f7f6f3\`):
+- Surfaces: \`--color-paper: #fafafa\`, \`--color-paper-2: #f0f0f1\`, \`--color-panel: #ffffff\`, \`--color-panel-subtle: #f4f4f5\`
+- Ink: \`--color-ink: #18181b\`, \`--color-ink-soft: #52525b\`, \`--color-ink-faint: #71717a\`
+- Borders: \`--color-line: #e7e7ea\`, \`--color-line-strong: #d9d9de\`
+- Action & status: \`--color-act: #f5b544\` (hover \`#e09a2e\`, ink \`#1a1a1a\`), \`--color-green-dark: #0e8a5f\`, \`--color-amber: #b26b00\`, \`--color-red: #df1b41\`
+
+## Layout, Typography & Bilingual Support
+- Use \`--font-chat\` (with \`PingFang HK\` / \`Noto Sans TC\` fallback), \`--font-mono\` for IDs/metrics, and \`font-variant-numeric: tabular-nums\`.
+- Support both \`en\` and \`zh-HK\` via \`window.agenticosCanvas.locale\`.
+- Design cleanly for both \`360px\` narrow sidebar panels (single-column stack) and desktop widths, \`>= 44px\` touch targets on coarse pointers, and \`@media print\` for printable deliverables.
+
+## Avatar Standard
+- Square raster PNG/WebP (\`512x512\` recommended, minimum \`256x256\`, max 2 MiB; SVG rejected).
+- Keep the main subject centered and safe for \`26px\`, \`36px\`, and \`96px\` circular crops with zero embedded text or logos.
+`;
+
+const BUILTIN_DEV_FILES: Readonly<Record<string, { description: string; text: string }>> = {
+  "SKILL.md": {
+    description:
+      "Authoritative developer playbook for building AgenticOS specialists (3-tier tools, Chrome Freeze, Option A visual tokens, sandbox bridge).",
+    text: SPECIALIST_DEV_SKILL_MD,
+  },
+  "references/chat-surfaces.md": {
+    description: "Chat Portal Chrome Freeze, surface selection, sandbox CSP, and bridge contract.",
+    text: REF_CHAT_SURFACES_MD,
+  },
+  "references/tool-architecture.md": {
+    description: "3-tier specialist tool architecture (Tier 1/2/3) and zero platform custom tools.",
+    text: REF_TOOL_ARCHITECTURE_MD,
+  },
+  "references/visual-standards.md": {
+    description: "Option A cool-zinc visual tokens, responsive layout, and raster avatar rules.",
+    text: REF_VISUAL_STANDARDS_MD,
+  },
+};
+
+function sha256Digest(text: string): string {
+  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+function toKebabSkillName(rawPath: string, fallbackIndex: number): string {
+  const leaf = (rawPath.split("/").pop() ?? rawPath).replace(/\.md$/i, "");
+  const normalized = leaf
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return normalized || `skill-${fallbackIndex + 1}`;
+}
+
+function normalizeBundledSkillMd(
+  expectedName: string,
+  rawSkillMd: string,
+  fallbackDescription: string,
+): string {
+  const normalized = rawSkillMd.replace(/\r\n?/g, "\n");
+  const safeDesc = (fallbackDescription.trim() || expectedName)
+    .replace(/[\r\n]+/g, " ")
+    .slice(0, 1024);
+  const lines = normalized.split("\n");
+  if (lines[0]?.trim() === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) {
+      const front = lines.slice(1, end);
+      const body = lines.slice(end + 1).join("\n");
+      let hasName = false;
+      let hasDescription = false;
+      const updated: string[] = [];
+      for (const line of front) {
+        if (/^name\s*:/.test(line)) {
+          if (!hasName) {
+            updated.push(`name: ${expectedName}`);
+            hasName = true;
+          }
+          continue;
+        }
+        if (/^description\s*:/.test(line)) {
+          hasDescription = true;
+          const rawVal = line.replace(/^description\s*:/, "").trim();
+          const alreadyQuoted =
+            (rawVal.startsWith('"') && rawVal.endsWith('"')) ||
+            (rawVal.startsWith("'") && rawVal.endsWith("'"));
+          if (!alreadyQuoted && rawVal.includes(": ")) {
+            updated.push(`description: ${JSON.stringify(rawVal)}`);
+            continue;
+          }
+        }
+        updated.push(line);
+      }
+      if (!hasName) updated.unshift(`name: ${expectedName}`);
+      if (!hasDescription) updated.push(`description: ${JSON.stringify(safeDesc)}`);
+      return ["---", ...updated, "---", body].join("\n");
+    }
+  }
+  return `---\nname: ${expectedName}\ndescription: ${JSON.stringify(safeDesc)}\n---\n\n${normalized}`;
+}
+
+function extractFrontmatterDescription(skillMd: string, fallback: string): string {
+  const match = /^description\s*:\s*(.+)$/m.exec(skillMd);
+  if (!match) return fallback;
+  const raw = match[1]!.trim();
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "string" && parsed.trim()) return parsed.trim();
+    } catch {
+      // Fallback to raw trimmed text.
+    }
+  }
+  if (raw.startsWith("'") && raw.endsWith("'")) {
+    return raw.slice(1, -1).trim() || fallback;
+  }
+  return raw || fallback;
+}
+
+type BuiltCatalog = {
+  skills: DevMcpSkillEntry[];
+  skillByUri: Map<string, DevMcpSkillEntry>;
+  resources: DevMcpResourceDescriptor[];
+  textByUri: Map<string, string>;
+};
+
+/** Build the live SEP-2640 skills + MCP resources catalog for `agenticos dev`. */
+export function buildDevMcpSkillsCatalog(bundle: LoadedSpecialistBundle): BuiltCatalog {
+  const skills: DevMcpSkillEntry[] = [];
+  const skillByUri = new Map<string, DevMcpSkillEntry>();
+  const resources: DevMcpResourceDescriptor[] = [];
+  const textByUri = new Map<string, string>();
+
+  // 1. Built-in AgenticOS specialist development playbook + reference sheets.
+  const devResources: DevMcpSkillResource[] = [];
+  for (const relPath of Object.keys(BUILTIN_DEV_FILES).sort()) {
+    const file = BUILTIN_DEV_FILES[relPath]!;
+    const uri = `skill://agenticos-specialist-dev/${relPath}`;
+    devResources.push({
+      uri,
+      digest: sha256Digest(file.text),
+      size: Buffer.byteLength(file.text, "utf8"),
+    });
+    resources.push({
+      uri,
+      name:
+        relPath === "SKILL.md" ? "agenticos-specialist-dev" : `agenticos-specialist-dev/${relPath}`,
+      description: file.description,
+      mimeType: "text/markdown",
+    });
+    textByUri.set(uri, file.text);
+  }
+  const devSkillEntry: DevMcpSkillEntry = {
+    uri: DEV_SKILL_URI,
+    frontmatter: {
+      name: "agenticos-specialist-dev",
+      description: BUILTIN_DEV_FILES["SKILL.md"]!.description,
+    },
+    resources: devResources,
+  };
+  skills.push(devSkillEntry);
+  skillByUri.set(devSkillEntry.uri, devSkillEntry);
+
+  // 2. Local specialist's bundled skills (`skills/*.md`) read live from disk/bundle.
+  const usedNames = new Set<string>();
+  bundle.skills.forEach((skill, idx) => {
+    let skillName = toKebabSkillName(skill.path, idx);
+    if (usedNames.has(skillName)) {
+      let suffix = 2;
+      while (usedNames.has(`${skillName}-${suffix}`)) suffix += 1;
+      skillName = `${skillName}-${suffix}`;
+    }
+    usedNames.add(skillName);
+
+    const uri = `skill://specialists/${bundle.manifest.slug}/${skillName}/SKILL.md`;
+    const fallbackDesc = `${bundle.manifest.name} skill: ${skill.title} (${skill.path})`;
+    const normalizedMd = normalizeBundledSkillMd(skillName, skill.content, fallbackDesc);
+    const description = extractFrontmatterDescription(normalizedMd, fallbackDesc);
+    const entry: DevMcpSkillEntry = {
+      uri,
+      frontmatter: {
+        name: skillName,
+        description,
+      },
+      resources: [
+        {
+          uri,
+          digest: sha256Digest(normalizedMd),
+          size: Buffer.byteLength(normalizedMd, "utf8"),
+        },
+      ],
+    };
+    skills.push(entry);
+    skillByUri.set(uri, entry);
+    resources.push({
+      uri,
+      name: `${bundle.manifest.slug}/${skillName}`,
+      description,
+      mimeType: "text/markdown",
+    });
+    textByUri.set(uri, normalizedMd);
+  });
+
+  skills.sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
+  resources.sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
+
+  return { skills, skillByUri, resources, textByUri };
+}
+
+export const DEV_MCP_RESOURCE_TEMPLATES = [
+  {
+    uriTemplate: "skill://{+path}",
+    name: SKILLS_EXTENSION_ID,
+    description:
+      "Read AgenticOS specialist development guides and local specialist bundled skills via skill:// URIs.",
+    mimeType: "text/markdown",
+  },
+] as const;
+
+export const DEV_MCP_PROMPTS: readonly DevMcpPromptDescriptor[] = [
+  {
+    name: "design-specialist",
+    title: "Design an AgenticOS Specialist",
+    description:
+      "Architecture and surface planning workflow following AgenticOS 3-tier tools, Chat Chrome Freeze, and Option A visual standards.",
+    arguments: [
+      {
+        name: "goal",
+        description: "What user problem or domain workflow the specialist should solve.",
+        required: true,
+      },
+      {
+        name: "locale",
+        description: "Primary locale focus (e.g. en, zh-HK, bilingual).",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "review-specialist-bundle",
+    title: "Review Local Specialist Bundle",
+    description:
+      "Audit the current local specialist manifest, prompt, skills, functions, templates, and Mini-App against AgenticOS platform guardrails.",
+    arguments: [
+      {
+        name: "focus",
+        description: "Optional review focus (e.g. tools, sandbox, visuals, evals).",
+        required: false,
+      },
+    ],
+  },
+];
+
+export function getDevMcpPrompt(
+  bundle: LoadedSpecialistBundle,
+  name: string,
+  args: Record<string, unknown> = {},
+): {
+  description: string;
+  messages: Array<{ role: "user"; content: { type: "text"; text: string } }>;
+} | null {
+  if (name === "design-specialist") {
+    const goal =
+      typeof args.goal === "string" && args.goal.trim()
+        ? args.goal.trim()
+        : `Improve ${bundle.manifest.name} (${bundle.manifest.slug})`;
+    const locale =
+      typeof args.locale === "string" && args.locale.trim()
+        ? args.locale.trim()
+        : "bilingual EN/zh-HK";
+    return {
+      description: DEV_MCP_PROMPTS[0]!.description,
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: [
+              `Design an AgenticOS specialist plan for: ${goal}`,
+              `Target locale: ${locale}`,
+              `Current local specialist: ${bundle.manifest.name} (${bundle.manifest.slug}, category: ${bundle.manifest.category})`,
+              "",
+              "Before proposing changes, read `skill://agenticos-specialist-dev/SKILL.md` and its references (`tool-architecture.md`, `chat-surfaces.md`, `visual-standards.md`).",
+              "Cover:",
+              "1. Tier 1 built-in capabilities (`capabilities.*`, `capabilities.connectors[]`) vs Tier 2 bundled `functions[]` / `miniApp` / `templates[]` vs Tier 3 external `tools[]` (zero platform custom tools).",
+              "2. Smallest Chat surface required (respecting Chat Portal Chrome Freeze — no duplicate titlebar, composer, history, or fake approval dialogs).",
+              "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), zero-CDN CSP, `window.agenticosCanvas` bridge usage, and `360px` narrow-panel responsiveness.",
+              "4. Concrete eval cases and verification steps (`agenticos validate`, `agenticos fn test`, `agenticos dev`, `agenticos eval --live`).",
+            ].join("\n"),
+          },
+        },
+      ],
+    };
+  }
+
+  if (name === "review-specialist-bundle") {
+    const focus =
+      typeof args.focus === "string" && args.focus.trim() ? args.focus.trim() : "all guardrails";
+    const fnNames = bundle.functions.map((f) => f.name).join(", ") || "none";
+    const skillPaths = bundle.skills.map((s) => s.path).join(", ") || "none";
+    const tplPaths = bundle.templates.map((t) => t.path).join(", ") || "none";
+    return {
+      description: DEV_MCP_PROMPTS[1]!.description,
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: [
+              `Review local AgenticOS specialist bundle \`${bundle.manifest.slug}\` (${bundle.manifest.name}) with focus on: ${focus}.`,
+              `- Prompt: ${bundle.manifest.promptFile}`,
+              `- Skills: ${skillPaths}`,
+              `- Functions: ${fnNames}`,
+              `- Templates: ${tplPaths}`,
+              `- Mini-App: ${bundle.miniApp ? bundle.miniApp.entry : "none"}`,
+              `- External Tools: ${bundle.manifest.tools.length}`,
+              "",
+              "Check against `skill://agenticos-specialist-dev/SKILL.md`:",
+              "1. No endpoint-less placeholder tools in `tools[]`; prefer Tier 2 `functions[]` over Tier 3 external endpoints.",
+              "2. Zero-CDN sandbox compliance in HTML templates & Mini-App (no external CDNs, `localStorage`, `sessionStorage`, `window.open`, `fetch`, or raw `parent.postMessage`).",
+              "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), EN/`zh-HK` locale handling, and `360px` narrow-panel responsiveness.",
+              "4. Chat Portal Chrome Freeze compliance (no duplicate host chrome or fake approvals) and `512x512` square raster avatar.",
+            ].join("\n"),
+          },
+        },
+      ],
+    };
+  }
+
+  return null;
+}

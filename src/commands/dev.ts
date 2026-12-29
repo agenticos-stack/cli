@@ -13,6 +13,14 @@ import {
   withCompiledFunctionEntries,
   type LoadedSpecialistBundle,
 } from "../specialist-runtime.js";
+import { APP_STORAGE_LIMITS, type SpecialistStorageBundle } from "../storage.js";
+import {
+  DEV_MCP_PROMPTS,
+  DEV_MCP_RESOURCE_TEMPLATES,
+  SKILLS_EXTENSION_ID,
+  buildDevMcpSkillsCatalog,
+  getDevMcpPrompt,
+} from "../dev-mcp-skills.js";
 import { buildDevConsoleHtml } from "./dev-console.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -274,9 +282,87 @@ function serializeBundleForCloud(bundle: LoadedSpecialistBundle): {
     ...bundle.templates.map((t) => ({ path: t.path, content: t.content })),
     ...bundle.functions.map((f) => ({ path: f.entry, content: f.content })),
     ...(bundle.miniApp ? [{ path: bundle.miniApp.entry, content: bundle.miniApp.content }] : []),
+    ...(bundle.storage?.files ?? []),
     { path: bundle.manifest.evalsFile, content: bundle.evalsContent },
   ];
   return { manifest: withCompiledFunctionEntries(bundle.manifest), files };
+}
+
+function buildDevStorageSchema(storage: SpecialistStorageBundle, roleId: string) {
+  const tables = new Map<
+    string,
+    {
+      name: string;
+      columns: Array<{
+        name: string;
+        type: string;
+        nullable: boolean;
+        hasDefault: boolean;
+        default?: unknown;
+        maxLength: number | null;
+        enum: unknown[] | null;
+        format: string | null;
+      }>;
+      indexes: Array<{ name: string; columns: string[]; unique: boolean }>;
+      recordBytes: number;
+      appendOnly: boolean;
+      searchColumns: string[] | null;
+    }
+  >();
+
+  for (const migration of storage.migrations) {
+    for (const op of migration.operations) {
+      if (op.op === "create_table") {
+        tables.set(op.table, {
+          name: op.table,
+          columns: op.columns.map((c) => ({
+            name: c.name,
+            type: c.type,
+            nullable: c.nullable,
+            hasDefault: Object.hasOwn(c, "default"),
+            ...(Object.hasOwn(c, "default") ? { default: c.default } : {}),
+            maxLength: c.max_length ?? null,
+            enum: c.enum ?? null,
+            format: c.format ?? null,
+          })),
+          indexes: [],
+          recordBytes: op.record_bytes ?? APP_STORAGE_LIMITS.defaultRecordBytes,
+          appendOnly: storage.descriptor.tables?.[op.table]?.append_only === true,
+          searchColumns:
+            op.table === storage.descriptor.default_table
+              ? (storage.descriptor.record_search_columns ?? null)
+              : (storage.descriptor.tables?.[op.table]?.search_columns ?? null),
+        });
+      } else if (op.op === "add_column") {
+        const tbl = tables.get(op.table);
+        if (tbl) {
+          tbl.columns.push({
+            name: op.column.name,
+            type: op.column.type,
+            nullable: op.column.nullable,
+            hasDefault: Object.hasOwn(op.column, "default"),
+            ...(Object.hasOwn(op.column, "default") ? { default: op.column.default } : {}),
+            maxLength: op.column.max_length ?? null,
+            enum: op.column.enum ?? null,
+            format: op.column.format ?? null,
+          });
+        }
+      } else if (op.op === "create_index") {
+        const tbl = tables.get(op.table);
+        if (tbl) {
+          tbl.indexes.push({ name: op.name, columns: op.columns, unique: op.unique });
+        }
+      }
+    }
+  }
+
+  return {
+    roleId,
+    schemaVersion: storage.descriptor.schema_version,
+    defaultTable: storage.descriptor.default_table,
+    revision: 1,
+    tables: [...tables.values()],
+  };
 }
 
 function getTunneledToolNames(state: DevState): string[] {
@@ -857,6 +943,15 @@ async function handleRequest(
         ...(state.bundle.functions.length > 0
           ? { functions: state.bundle.functions.map((f) => f.name) }
           : {}),
+        appStorage: Boolean(state.bundle.manifest.capabilities?.appStorage && state.bundle.storage),
+        ...(state.bundle.storage
+          ? {
+              storageSchema: buildDevStorageSchema(
+                state.bundle.storage.bundle,
+                state.bundle.manifest.roleId,
+              ),
+            }
+          : {}),
       },
     });
     return;
@@ -1056,6 +1151,14 @@ async function handleRequest(
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {
               tools: { listChanged: false },
+              resources: { subscribe: false, listChanged: false },
+              prompts: { listChanged: false },
+              extensions: {
+                [SKILLS_EXTENSION_ID]: {},
+              },
+              experimental: {
+                [SKILLS_EXTENSION_ID]: {},
+              },
             },
             serverInfo: {
               name: `agenticos-${state.bundle.manifest.slug}`,
@@ -1092,6 +1195,125 @@ async function handleRequest(
         const message = error instanceof Error ? error.message : "Internal tool execution error";
         sendJson(res, 200, jsonRpcError(responseId, -32603, message));
       }
+      return;
+    }
+
+    if (rpcMethod === "skills/list") {
+      const catalog = buildDevMcpSkillsCatalog(state.bundle);
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: {
+          skills: catalog.skills,
+        },
+      });
+      return;
+    }
+
+    if (rpcMethod === "skills/get") {
+      const uri = typeof params?.uri === "string" ? params.uri.trim() : "";
+      if (!uri) {
+        sendJson(res, 200, jsonRpcError(responseId, -32602, "Invalid params: 'uri' is required"));
+        return;
+      }
+      const catalog = buildDevMcpSkillsCatalog(state.bundle);
+      const skill = catalog.skillByUri.get(uri);
+      if (!skill) {
+        sendJson(res, 200, jsonRpcError(responseId, -32602, `No skill is served at ${uri}`));
+        return;
+      }
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: { skill },
+      });
+      return;
+    }
+
+    if (rpcMethod === "resources/list") {
+      const catalog = buildDevMcpSkillsCatalog(state.bundle);
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: {
+          resources: catalog.resources,
+        },
+      });
+      return;
+    }
+
+    if (rpcMethod === "resources/templates/list") {
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: {
+          resourceTemplates: DEV_MCP_RESOURCE_TEMPLATES,
+        },
+      });
+      return;
+    }
+
+    if (rpcMethod === "resources/read") {
+      const uri = typeof params?.uri === "string" ? params.uri.trim() : "";
+      if (!uri) {
+        sendJson(res, 200, jsonRpcError(responseId, -32602, "Invalid params: 'uri' is required"));
+        return;
+      }
+      const catalog = buildDevMcpSkillsCatalog(state.bundle);
+      const text = catalog.textByUri.get(uri);
+      if (text === undefined) {
+        sendJson(res, 200, jsonRpcError(responseId, -32002, `Resource not found: ${uri}`));
+        return;
+      }
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: {
+          contents: [
+            {
+              uri,
+              mimeType: "text/markdown",
+              text,
+            },
+          ],
+        },
+      });
+      return;
+    }
+
+    if (rpcMethod === "prompts/list") {
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: {
+          prompts: DEV_MCP_PROMPTS,
+        },
+      });
+      return;
+    }
+
+    if (rpcMethod === "prompts/get") {
+      const name = typeof params?.name === "string" ? params.name.trim() : "";
+      if (!name) {
+        sendJson(res, 200, jsonRpcError(responseId, -32602, "Invalid params: 'name' is required"));
+        return;
+      }
+      const promptArgs =
+        params?.arguments &&
+        typeof params.arguments === "object" &&
+        !Array.isArray(params.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      const prompt = getDevMcpPrompt(state.bundle, name, promptArgs);
+      if (!prompt) {
+        sendJson(res, 200, jsonRpcError(responseId, -32602, `Unknown prompt: ${name}`));
+        return;
+      }
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: responseId,
+        result: prompt,
+      });
       return;
     }
 
@@ -1208,6 +1430,7 @@ export async function startDevServer(options: DevCommandOptions = {}): Promise<D
         ...initialBundle.functions.flatMap((f) => f.importedFiles ?? []),
         ...(initialBundle.manifest.miniApp ? [initialBundle.manifest.miniApp.entry] : []),
         ...(initialBundle.manifest.miniApp?.assets ?? []),
+        ...(initialBundle.storage?.files.map((f) => f.path) ?? []),
         ...(initialBundle.manifest.avatar ? [initialBundle.manifest.avatar] : []),
       ]) {
         watchDirs.add(dirname(resolve(rootDir, rel)));

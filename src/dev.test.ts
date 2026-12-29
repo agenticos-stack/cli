@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startDevServer, type DevServerHandle } from "./commands/dev.js";
 import { initCommand } from "./commands/init.js";
+import { DEV_SKILL_URI, SKILLS_EXTENSION_ID } from "./dev-mcp-skills.js";
 import { assertNoInternalCostLeak } from "./security.js";
 
 const tempDirs: string[] = [];
@@ -604,14 +605,25 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     };
     expect(miniAppJson2.miniApp.html).toContain("MINIAPP_RELOAD_TOKEN");
 
-    // 3. Dev Console renders the Mini-App tab, prod CSP/sandbox, and agenticosCanvas bridge (incl. assets, storage, callFunction)
+    // 3. Dev Console renders the Mini-App tab, strict zero-CDN CSP/sandbox, Option A tokens, and full agenticosCanvas bridge
     const consoleHtml = await (await fetch(server.consoleUrl)).text();
     expect(consoleHtml).toContain('id="tabMiniApp"');
     expect(consoleHtml).toContain('id="miniAppFrame"');
     expect(consoleHtml).toContain('sandbox="allow-scripts allow-modals allow-downloads"');
-    expect(consoleHtml).toContain("'wasm-unsafe-eval' blob:");
+    expect(consoleHtml).not.toContain("cdn.tailwindcss.com");
+    expect(consoleHtml).not.toContain("unpkg.com");
+    expect(consoleHtml).not.toContain("cdn.jsdelivr.net");
+    expect(consoleHtml).toContain("script-src 'unsafe-inline' 'self' 'wasm-unsafe-eval' blob:");
+    expect(consoleHtml).toContain("style-src 'unsafe-inline' 'self'");
+    expect(consoleHtml).toContain("font-src data: 'self'");
     expect(consoleHtml).toContain("worker-src blob:");
+    expect(consoleHtml).toContain("--color-paper:#fafafa");
+    expect(consoleHtml).toContain("--color-ink:#18181b");
+    expect(consoleHtml).toContain("--color-act:#f5b544");
     expect(consoleHtml).toContain("window.agenticosCanvas=");
+    expect(consoleHtml).toContain("artifact:activeArtifact");
+    expect(consoleHtml).toContain("reportResult:reportResult");
+    expect(consoleHtml).toContain("renderMedia:renderMedia");
     expect(consoleHtml).toContain("agenticos:canvas-action");
     expect(consoleHtml).toContain("agenticos:canvas-storage");
     expect(consoleHtml).toContain("agenticos:canvas-call-function");
@@ -629,5 +641,141 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     const sentMiniApp = sentFiles.find((f) => f.path === "app/index.html");
     expect(sentMiniApp).toBeDefined();
     expect(sentMiniApp?.content).toContain("MINIAPP_RELOAD_TOKEN");
+  });
+
+  it("exposes SEP-2640 skills/list, skills/get, resources/list, resources/templates/list, resources/read, and prompts over local /mcp", async () => {
+    const workspace = makeTempDir();
+    const specialistDir = join(workspace, "skills-dev-bot");
+    initCommand({
+      slug: "skills-dev-bot",
+      targetDir: specialistDir,
+      name: "Skills Dev Bot",
+      category: "operations",
+    });
+
+    const server = await startDevServer({ dir: specialistDir, host: "127.0.0.1", port: 0 });
+    handles.push(server);
+
+    const rpc = async (id: number, method: string, params: Record<string, unknown> = {}) => {
+      const res = await fetch(server.mcpUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        result?: Record<string, unknown>;
+        error?: { code: number; message: string };
+      };
+    };
+
+    // 1. initialize advertises resources, prompts, and SEP-2640 skills capability
+    const init = await rpc(1, "initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "vitest-skills", version: "1.0.0" },
+    });
+    const caps = init.result?.capabilities as Record<string, unknown>;
+    expect(caps.resources).toBeDefined();
+    expect(caps.prompts).toBeDefined();
+    expect((caps.extensions as Record<string, unknown>)?.[SKILLS_EXTENSION_ID]).toBeDefined();
+
+    // 2. skills/list exposes built-in dev skill + local bundled specialist skill
+    const skillsList = await rpc(2, "skills/list");
+    const skills = (skillsList.result?.skills ?? []) as Array<{
+      uri: string;
+      frontmatter: { name: string; description: string };
+      resources: Array<{ uri: string; digest: string; size: number }>;
+    }>;
+    const uris = skills.map((s) => s.uri);
+    expect(uris).toContain(DEV_SKILL_URI);
+    expect(uris).toContain("skill://specialists/skills-dev-bot/checklist/SKILL.md");
+
+    // 3. skills/get returns full skill entry + reference resources
+    const devSkillGet = await rpc(3, "skills/get", { uri: DEV_SKILL_URI });
+    const devSkill = devSkillGet.result?.skill as {
+      uri: string;
+      resources: Array<{ uri: string }>;
+    };
+    expect(devSkill.uri).toBe(DEV_SKILL_URI);
+    expect(devSkill.resources.map((r) => r.uri)).toEqual(
+      expect.arrayContaining([
+        DEV_SKILL_URI,
+        "skill://agenticos-specialist-dev/references/chat-surfaces.md",
+        "skill://agenticos-specialist-dev/references/visual-standards.md",
+        "skill://agenticos-specialist-dev/references/tool-architecture.md",
+      ]),
+    );
+
+    const missingSkillGet = await rpc(4, "skills/get", {
+      uri: "skill://specialists/skills-dev-bot/missing/SKILL.md",
+    });
+    expect(missingSkillGet.error?.code).toBe(-32602);
+
+    // 4. resources/list, resources/templates/list, and resources/read
+    const resTemplates = await rpc(5, "resources/templates/list");
+    expect(resTemplates.result?.resourceTemplates).toEqual([
+      expect.objectContaining({ uriTemplate: "skill://{+path}" }),
+    ]);
+
+    const resList = await rpc(6, "resources/list");
+    const resUris = ((resList.result?.resources ?? []) as Array<{ uri: string }>).map((r) => r.uri);
+    expect(resUris).toContain("skill://agenticos-specialist-dev/references/visual-standards.md");
+    expect(resUris).toContain("skill://specialists/skills-dev-bot/checklist/SKILL.md");
+
+    const refRead = await rpc(7, "resources/read", {
+      uri: "skill://agenticos-specialist-dev/references/visual-standards.md",
+    });
+    const refContents = (refRead.result?.contents ?? []) as Array<{ uri: string; text: string }>;
+    expect(refContents[0]?.text).toContain("#fafafa");
+    expect(refContents[0]?.text).toContain("512x512");
+
+    // Hot-reload updates local bundled skill read live via resources/read
+    writeFileSync(
+      join(specialistDir, "skills/checklist.md"),
+      "# Live Updated Checklist\n- Verify Option A tokens.\n",
+      "utf8",
+    );
+    expect(server.reload().ok).toBe(true);
+    const localSkillRead = await rpc(8, "resources/read", {
+      uri: "skill://specialists/skills-dev-bot/checklist/SKILL.md",
+    });
+    const localContents = (localSkillRead.result?.contents ?? []) as Array<{ text: string }>;
+    expect(localContents[0]?.text).toContain("name: checklist");
+    expect(localContents[0]?.text).toContain("Verify Option A tokens.");
+
+    const missingResRead = await rpc(9, "resources/read", {
+      uri: "skill://agenticos-specialist-dev/references/does-not-exist.md",
+    });
+    expect(missingResRead.error?.code).toBe(-32002);
+
+    // 5. prompts/list and prompts/get
+    const promptsList = await rpc(10, "prompts/list");
+    const promptNames = ((promptsList.result?.prompts ?? []) as Array<{ name: string }>).map(
+      (p) => p.name,
+    );
+    expect(promptNames).toEqual(["design-specialist", "review-specialist-bundle"]);
+
+    const designPrompt = await rpc(11, "prompts/get", {
+      name: "design-specialist",
+      arguments: { goal: "Build a bilingual HK tax estimator", locale: "zh-HK" },
+    });
+    const designMessages = (designPrompt.result?.messages ?? []) as Array<{
+      role: string;
+      content: { type: string; text: string };
+    }>;
+    expect(designMessages[0]?.role).toBe("user");
+    expect(designMessages[0]?.content.text).toContain("Build a bilingual HK tax estimator");
+    expect(designMessages[0]?.content.text).toContain("skill://agenticos-specialist-dev/SKILL.md");
+
+    const reviewPrompt = await rpc(12, "prompts/get", {
+      name: "review-specialist-bundle",
+      arguments: { focus: "sandbox" },
+    });
+    const reviewMessages = (reviewPrompt.result?.messages ?? []) as Array<{
+      content: { text: string };
+    }>;
+    expect(reviewMessages[0]?.content.text).toContain("skills-dev-bot");
+    expect(reviewMessages[0]?.content.text).toContain("sandbox");
   });
 });
