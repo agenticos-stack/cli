@@ -11,9 +11,11 @@ import {
   loadManifest,
   readContainedBinaryFile,
   readContainedRegularFile,
+  skillEntryPath,
   verifyMiniAppAssetFile,
   type SpecialistManifest,
 } from "../manifest.js";
+import { validateMcpFunctionSchema } from "../mcp-schema.js";
 import { bundlePartnerFunction } from "../function-bundler.js";
 import { validateReleaseNotesContent } from "../release-notes.js";
 import { validateSandboxHtml } from "../sandbox-html-validator.js";
@@ -634,7 +636,8 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     bundleTextFiles.push({ file: loaded.manifest.promptFile, content: promptContent });
   }
 
-  for (const skillPath of loaded.manifest.skills) {
+  for (const skillEntry of loaded.manifest.skills) {
+    const skillPath = skillEntryPath(skillEntry);
     const skillContent = tryReadContainedFile(loaded.rootDir, skillPath, "skill", errors);
     if (skillContent !== null) {
       if (
@@ -695,6 +698,18 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       errors.push(`Function "${fn.name}" collides with a declared tool of the same name.`);
     }
     seenFnNames.add(fn.name);
+
+    if (fn.mcpExpose === true) {
+      if (fn.threadState === true) {
+        errors.push(`Function "${fn.name}" cannot set both mcpExpose: true and threadState: true.`);
+      }
+      const schemaCheck = validateMcpFunctionSchema(fn.parameters);
+      if (!schemaCheck.ok) {
+        errors.push(
+          `Function "${fn.name}" has an invalid MCP Draft-7 parameters schema: ${schemaCheck.errors[0]}`,
+        );
+      }
+    }
 
     const compiledEntry = resolveCompiledFunctionEntry(fn.entry);
     if (seenCompiledEntries.has(compiledEntry)) {

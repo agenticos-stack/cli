@@ -3,9 +3,12 @@ import {
   loadManifest,
   readContainedBinaryFile,
   readContainedRegularFile,
+  skillEntryMcpVisibility,
+  skillEntryPath,
   verifyMiniAppAssetFile,
   type SpecialistFunctionBilling,
   type SpecialistManifest,
+  type SpecialistSkillMcpVisibility,
 } from "./manifest.js";
 import { bundlePartnerFunction } from "./function-bundler.js";
 import { resolveSpecialistStorage, type LoadedStorageBundleFiles } from "./storage.js";
@@ -16,6 +19,7 @@ export type LoadedSkillFile = {
   path: string;
   title: string;
   content: string;
+  mcpVisibility?: SpecialistSkillMcpVisibility | undefined;
 };
 
 /** Loaded sandboxed JS/MJS/TS function file attached to a specialist bundle (transpiled & bundled to ESM JS). */
@@ -28,6 +32,7 @@ export type LoadedFunctionFile = {
   allowedHosts?: string[] | undefined;
   readOnly?: boolean | undefined;
   threadState?: boolean | undefined;
+  mcpExpose?: boolean | undefined;
   billing?: SpecialistFunctionBilling | undefined;
   content: string;
   transpiled?: boolean | undefined;
@@ -95,12 +100,15 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
     loaded.manifest.promptFile,
     "promptFile",
   );
-  const skills = loaded.manifest.skills.map((skillPath) => {
+  const skills = loaded.manifest.skills.map((skillEntry) => {
+    const skillPath = skillEntryPath(skillEntry);
+    const mcpVisibility = skillEntryMcpVisibility(skillEntry);
     const content = readContainedRegularFile(loaded.rootDir, skillPath, "skill");
     return {
       path: skillPath,
       title: extractMarkdownTitle(content, skillPath),
       content,
+      ...(mcpVisibility === "private" ? { mcpVisibility } : {}),
     };
   });
   const knowledge = (loaded.manifest.knowledge ?? []).map((kbPath) => {
@@ -130,6 +138,7 @@ export function loadSpecialistBundle(dir?: string): LoadedSpecialistBundle {
       ...(fn.allowedHosts && fn.allowedHosts.length > 0 ? { allowedHosts: fn.allowedHosts } : {}),
       ...(fn.readOnly !== undefined ? { readOnly: fn.readOnly } : {}),
       ...(fn.threadState !== undefined ? { threadState: fn.threadState } : {}),
+      ...(fn.mcpExpose !== undefined ? { mcpExpose: fn.mcpExpose } : {}),
       ...(fn.billing ? { billing: fn.billing } : {}),
       content: bundled.code,
       transpiled: bundled.transpiled,

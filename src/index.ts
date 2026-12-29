@@ -15,10 +15,14 @@ export {
   readContainedRegularFile,
   resolveManifestPath,
   safeRelativePathSchema,
+  skillEntryMcpVisibility,
+  skillEntryPath,
   specialistManifestSchema,
   specialistCapabilitiesSchema,
   specialistFunctionBillingSchema,
   specialistFunctionSchema,
+  specialistSkillEntrySchema,
+  specialistSkillMcpVisibilitySchema,
   specialistListingLocaleSchema,
   specialistListingSchema,
   specialistListingWorkedExampleSchema,
@@ -34,6 +38,8 @@ export {
   type SpecialistCapabilities,
   type SpecialistFunction,
   type SpecialistFunctionBilling,
+  type SpecialistSkillEntry,
+  type SpecialistSkillMcpVisibility,
   type SpecialistListing,
   type SpecialistListingLocale,
   type SpecialistListingWorkedExample,
@@ -46,6 +52,12 @@ export {
   type SpecialistReleaseNotes,
   type SpecialistTool,
 } from "./manifest.js";
+export {
+  MCP_FUNCTION_SCHEMA_MAX_DEPTH,
+  normalizeMcpFunctionSchema,
+  validateMcpFunctionSchema,
+  type McpFunctionSchemaValidationResult,
+} from "./mcp-schema.js";
 export {
   APP_STORAGE_BASE_COLUMNS,
   APP_STORAGE_CONTRACT,

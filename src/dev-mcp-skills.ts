@@ -264,9 +264,11 @@ export function buildDevMcpSkillsCatalog(bundle: LoadedSpecialistBundle): BuiltC
   skills.push(devSkillEntry);
   skillByUri.set(devSkillEntry.uri, devSkillEntry);
 
-  // 2. Local specialist's bundled skills (`skills/*.md`) read live from disk/bundle.
+  // 2. Local specialist's bundled skills (`skills/*.md`) read live from disk/bundle
+  //    (excluding `mcpVisibility: "private"` skills, which stay server-side only).
   const usedNames = new Set<string>();
   bundle.skills.forEach((skill, idx) => {
+    if (skill.mcpVisibility === "private") return;
     let skillName = toKebabSkillName(skill.path, idx);
     if (usedNames.has(skillName)) {
       let suffix = 2;

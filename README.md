@@ -100,6 +100,17 @@ with `get_run_status`, keep the original connection and permissions. Normal
 token renewal works; a new connection cannot retrieve the previous answer
 by run ID. Testing a private draft uses Chat credits but does not hire it.
 
+For live MCP `call_specialist`, or `ask` and `run_task` on a dedicated
+specialist server, generate a unique opaque `idempotency_key` before each
+intended billed operation. Use 1–128 ASCII letters, digits, `.`, `_`, `:`,
+or `-`. Reuse the key unchanged only when retrying the same request on the
+same authorized connection; same-grant, same-scope renewal preserves it.
+The same key and request (specialist, draft, message, model, and thread)
+returns the existing run status and `run_id`; `wait_seconds` may change.
+Changed inputs return `idempotency_conflict` without a new charge. Poll with
+`get_run_status`. A failed run may have metered usage; an intentional new
+charge requires a fresh key. Calls without a key are not idempotent.
+
 1. Ask your assistant to turn an approved conversation into instructions, Markdown
    skills and reference documents, English and zh-HK summaries, and regression cases.
    Review `create_specialist_draft`. It does not create a preview link or publish.
@@ -113,8 +124,9 @@ by run ID. Testing a private draft uses Chat credits but does not hire it.
    several edits (64 KiB per MCP request). Use the latest revision each time.
 4. `evaluate_specialist` defaults to static checks. Choose `mode: "live"` to run
    the tests with inference. Review the results before making further edits.
-5. **Expanded Tier 2 & preview authoring tools on `https://mcp.agenticos.hk/specialists`:**
-   - **Bundled Functions (Tier 2):** `upsert_specialist_function`, `delete_specialist_function`, and `test_specialist_function` (runs inside the real V8 isolate with host-pinned secrets).
+5. **Expanded Tier 2 & preview authoring tools on `https://mcp.agenticos.hk/specialists` (and `https://mcp.agenticos.hk/author`):**
+   - **Bundled Functions (Tier 2):** `upsert_specialist_function` (supports `mcp_expose: true` with strict Draft-7 JSON Schema validation; rejects `thread_state: true`), `delete_specialist_function`, and `test_specialist_function` (runs inside the real V8 isolate with host-pinned secrets).
+   - **Bundled Skills (Tier 2):** `upsert_specialist_skill` (add or update a Markdown skill on the current draft revision with optional `mcp_visibility: "entitled" | "private"` — `"private"` hides the skill from all MCP layers while keeping it active inside server-side `ask`).
    - **Canvas Templates & Mini-App (Tier 2):** `upsert_specialist_template`, `delete_specialist_template`, and `set_specialist_mini_app` (automatically validated against zero-CDN sandbox HTML rules).
    - **Per-User SQLite Storage (Tier 2):** `set_specialist_storage` sets, updates, or clears (`clear: true`) the declarative `app-storage/v1` descriptor and contiguous migrations on the current draft revision (validated against schema, byte caps, and secret/injection scanners).
    - **Private Draft Previews:** `create_specialist_preview`, `list_specialist_previews`, and `revoke_specialist_preview`.
