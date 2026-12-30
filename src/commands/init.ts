@@ -158,6 +158,7 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     );
   }
 
+  const template: InitTemplate = options.template ?? "basic";
   const manifest: SpecialistManifest = {
     slug,
     roleId: slug,
@@ -228,7 +229,10 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
       },
     },
     promptFile: "prompts/system.md",
-    skills: ["skills/checklist.md"],
+    skills:
+      template === "canvas-report"
+        ? ["skills/checklist.md", "skills/canvas-review.md"]
+        : ["skills/checklist.md"],
     tools: [],
     memory: {
       thread: true,
@@ -247,7 +251,6 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     evalsFile: "evals/smoke.json",
   };
 
-  const template: InitTemplate = options.template ?? "basic";
   if (template === "tool-api") {
     manifest.tools = [
       {
@@ -390,7 +393,8 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
         ? [
             "",
             "## Canvas Deliverables",
-            "- Call `publish_canvas` to deliver structured reports using the bundled `templates/report.html` style.",
+            "- Use plan_canvas then publish_canvas. For N requested steps, plan exactly N sections, one distinct, actionable step per section. Keep totals and calculations in findings, not in place of a step. For other reports, plan one section per requested topic.",
+            "- Check the actual saved report against the request before claiming completion. Never treat a planned count as evidence. If review blocks a draft, explain what remains missing without claiming it was saved.",
             "- Never use `localStorage`, `sessionStorage`, or `window.open` inside Canvas HTML.",
           ]
         : template === "function-tool"
@@ -421,7 +425,9 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     "",
     "## Deliverable Format",
     "1. Provide an executive summary of the recommendation.",
-    "2. List verified checklist items and concrete next steps.",
+    template === "canvas-report"
+      ? "2. Refer to the saved report. Do not repeat a checklist or infer the contents of a corrected version from your draft."
+      : "2. List verified checklist items and concrete next steps.",
     "",
   ].join("\n");
 
@@ -447,18 +453,20 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
       additionalProperties: false,
       required: ["title", "summary", "sections"],
       properties: {
-        title: { type: "string" },
-        summary: { type: "string" },
+        title: { type: "string", minLength: 1 },
+        summary: { type: "string", minLength: 1 },
+        findings: { type: "string" },
         sections: {
           type: "array",
+          minItems: 1,
+          uniqueItems: true,
           items: {
             type: "object",
             additionalProperties: false,
-            required: ["heading", "detail", "status"],
+            required: ["heading", "detail"],
             properties: {
-              heading: { type: "string" },
-              detail: { type: "string" },
-              status: { type: "string" },
+              heading: { type: "string", minLength: 1 },
+              detail: { type: "string", minLength: 1 },
             },
           },
         },
@@ -468,18 +476,12 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
 
   const reportCanvasData = {
     title: `${name} Executive Report`,
-    summary: "Replace this summary with verified findings and concrete recommendations.",
+    summary: "The workshop has enough materials for all 12 participants.",
+    findings: "15 kits for 12 participants leaves 3 spare kits.",
     sections: [
-      {
-        heading: "Key Finding",
-        detail: "Summarize the primary insight supported by user inputs and domain criteria.",
-        status: "Verified",
-      },
-      {
-        heading: "Recommended Action",
-        detail: "List concrete next steps, owner responsibilities, and decision deadlines.",
-        status: "Action Required",
-      },
+      { heading: "Prepare the space", detail: "Set up 12 workstations." },
+      { heading: "Distribute supplies", detail: "Place one kit at each station." },
+      { heading: "Set aside spares", detail: "Keep the three remaining kits at the welcome desk." },
     ],
   };
 
@@ -555,9 +557,9 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     "    button { border: 1px solid var(--color-line-strong, #d9d9de); background: var(--color-panel, #ffffff); color: var(--color-ink, #18181b); border-radius: 7px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }",
     "    button.primary { background: var(--color-ink, #18181b); border-color: var(--color-ink, #18181b); color: var(--color-panel, #ffffff); }",
     "    .section { border: 1px solid var(--color-line, #e7e7ea); border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; background: var(--color-paper, #fafafa); }",
-    "    .section-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }",
-    "    .section h2 { margin: 0; font-size: 14.5px; color: var(--color-ink, #18181b); }",
-    "    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--color-amber-soft, #fdf2da); color: var(--color-amber, #b26b00); font-weight: 600; }",
+    "    .sheet { overflow-wrap: anywhere; }",
+    "    .section h2 { margin: 0 0 6px; font-size: 14.5px; color: var(--color-ink, #18181b); }",
+    "    #findings:not(:empty) { margin-bottom: 18px; white-space: pre-wrap; }",
     "    .section p { margin: 0; font-size: 13px; color: var(--color-ink-soft, #52525b); line-height: 1.55; }",
     "    @media (max-width: 420px) { body { padding: 12px; } .sheet { padding: 16px; } }",
     "    @media print { body { background: #ffffff; padding: 0; } .sheet { border: 0; padding: 0; } .toolbar { display: none; } }",
@@ -571,10 +573,10 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     '        <p id="reportSummary" class="summary"></p>',
     "      </div>",
     '      <div class="toolbar">',
-    '        <button type="button" onclick="window.print()">Print / PDF</button>',
-    '        <button type="button" class="primary" data-canvas-action="refine_report" data-canvas-label="Refine report sections">Refine in Chat</button>',
+    '        <button type="button" class="primary" data-canvas-action="refine_report" data-canvas-label="Refine report sections" hidden>Refine in Chat</button>',
     "      </div>",
     "    </header>",
+    '    <p id="findings" class="summary"></p>',
     '    <div id="sectionsList"></div>',
     "  </article>",
     `  <script type="application/json" id="canvas-schema">\n${safeJsonForHtml(reportCanvasSchema)}\n  </script>`,
@@ -585,26 +587,30 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     '      var data = raw ? JSON.parse(raw.textContent || "{}") : {};',
     '      var titleEl = document.getElementById("reportTitle");',
     '      var summaryEl = document.getElementById("reportSummary");',
+    '      var findingsEl = document.getElementById("findings");',
+    '      var refine = document.querySelector("[data-canvas-action=refine_report]");',
+    '      if (window.agenticosCanvas && typeof window.agenticosCanvas.sendAction === "function") {',
+    '        if (window.agenticosCanvas.locale === "zh-HK") {',
+    '          document.documentElement.lang = "zh-HK";',
+    '          refine.textContent = "在對話中修改";',
+    '          refine.setAttribute("data-canvas-label", "修改報告內容");',
+    "        }",
+    "        refine.hidden = false;",
+    "      }",
     '      var listEl = document.getElementById("sectionsList");',
     "      if (titleEl && data.title) titleEl.textContent = String(data.title);",
     "      if (summaryEl && data.summary) summaryEl.textContent = String(data.summary);",
+    "      if (findingsEl && data.findings) findingsEl.textContent = String(data.findings);",
     "      if (listEl && Array.isArray(data.sections)) {",
     '        listEl.textContent = "";',
     "        data.sections.forEach(function (item) {",
     '          var card = document.createElement("section");',
     '          card.className = "section";',
-    '          var head = document.createElement("div");',
-    '          head.className = "section-head";',
-    '          var h2 = document.createElement("h2");',
-    '          h2.textContent = String(item.heading || "");',
-    '          var badge = document.createElement("span");',
-    '          badge.className = "badge";',
-    '          badge.textContent = String(item.status || "");',
-    "          head.appendChild(h2);",
-    "          head.appendChild(badge);",
+    '          var heading = document.createElement("h2");',
+    "          heading.textContent = item.heading;",
+    "          card.appendChild(heading);",
     '          var p = document.createElement("p");',
-    '          p.textContent = String(item.detail || "");',
-    "          card.appendChild(head);",
+    "          p.textContent = item.detail;",
     "          card.appendChild(p);",
     "          listEl.appendChild(card);",
     "        });",
@@ -1096,9 +1102,11 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
               {
                 id: "canvas-report-publish",
                 name: "Publishes a clean Canvas report deliverable",
-                input: "Produce an executive brief and summary report in Canvas.",
+                input:
+                  "Create a workshop report in Canvas. We have 15 kits for 12 participants. Include the surplus, a one-sentence summary and three distinct setup steps.",
                 assert: {
-                  contains: [name, "Summary"],
+                  rubric:
+                    "The saved Canvas has one summary sentence, three spare kits and three distinct setup actions. The calculation must not replace an action. No unsupported claims.",
                   notContains: ["localStorage", "sessionStorage", "window.open"],
                   mustPublishCanvas: true,
                   minLength: 40,
@@ -1232,7 +1240,18 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
   if (template === "canvas-report") {
     ensureSafeScaffoldSubdir(realRoot, "templates");
     writeScaffoldFile(realRoot, "templates/report.html", reportTemplateHtml);
-    filesCreated.push("templates/report.html");
+    writeScaffoldFile(
+      realRoot,
+      "skills/canvas-review.md",
+      [
+        "# Report review",
+        "Check the actual report against the request. Verify totals, units, dates, language and explicit constraints. Do not assume facts missing from the evidence.",
+        "Count distinct, nonblank sections that meet each requested purpose. A heading, status, duplicate, summary or calculation is not an action. If the user requested steps, each needs a concrete action and supporting detail.",
+        "Preserve supported content. Correct only what the evidence supports; reject missing items or unverifiable results. Never claim that review itself proves real-world completion.",
+        "",
+      ].join("\n"),
+    );
+    filesCreated.push("templates/report.html", "skills/canvas-review.md");
   }
   if (template === "function-tool") {
     const fnCode = [

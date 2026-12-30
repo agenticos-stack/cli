@@ -5089,7 +5089,30 @@ describe("previewCommand and CLI preview subcommands", () => {
     const tplHtml = readFileSync(join(dir, "default/templates/report.html"), "utf8");
     expect(tplHtml).toContain('<script type="application/json" id="canvas-schema">');
     expect(tplHtml).toContain('<script type="application/json" id="canvas-data">');
-    expect(tplHtml).toContain("data-canvas-action=");
+    expect(tplHtml).toContain('data-canvas-action="refine_report"');
+    expect(tplHtml).not.toMatch(/window\.print\s*\(|Print\s*\/\s*PDF/i);
+    const declaration = JSON.parse(
+      tplHtml.match(
+        /<script type="application\/json" id="canvas-schema">([\s\S]*?)<\/script>/,
+      )![1]!,
+    );
+    const demo = JSON.parse(
+      tplHtml.match(/<script type="application\/json" id="canvas-data">([\s\S]*?)<\/script>/)![1]!,
+    );
+    expect(defaultInit.manifest.skills).toContain("skills/canvas-review.md");
+    expect(declaration.schema.properties[declaration.collection]).toMatchObject({
+      type: "array",
+      uniqueItems: true,
+      items: { required: ["heading", "detail"] },
+    });
+    expect(demo.findings).toBeTruthy();
+    const sections = demo[declaration.collection];
+    expect(sections).toHaveLength(3);
+    for (const section of sections) {
+      expect(section.heading.trim()).not.toBe("");
+      expect(section.detail.trim()).not.toBe("");
+      expect(section.detail).not.toBe(demo.findings);
+    }
 
     const eurInit = initCommand({
       slug: "eu-advisor",

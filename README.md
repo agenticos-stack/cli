@@ -490,6 +490,10 @@ hk-grant-advisor/
 - `--template <name>` — Starter template: `basic` (default), `tool-api` (Tier 3 read-only `http_get` tool + deterministic mock eval), `canvas-report` (schema-backed `#canvas-schema`/`#canvas-data` zero-CDN interactive Canvas template + deliverable eval), `function-tool` (Tier 2 sandboxed V8 isolate `functions/calculate.js` tool, optional `allowedHosts` for `ctx.fetch`), `mini-app` (Tier 2 self-contained `app/index.html` sidebar Mini-App), or `app-storage` (Tier 2 per-user SQLite `storage/descriptor.json` + `storage/0001-init.json`, bundled `functions/log-item.js` & read-only `functions/summary-stats.js`, and `app/index.html` Mini-App using `window.agenticosCanvas.db` with graceful preview fallback)
 - `--force` — Overwrite an existing `agenticos.specialist.json`
 
+New `canvas-report` projects include [independent content review](#independent-review-for-data-driven-canvas). Review checks the requested items before saving. A calculation belongs in `findings`, not in place of a requested action. Print and PDF export stay in the Chat menu.
+
+**Live review is metered.** A clean report uses one additional model call. Check the rubric in `skills/canvas-review.md` before publishing. To use schema validation alone, remove that entry from the manifest’s `skills` list. Existing projects are unchanged.
+
 ### `agenticos fn test <name>`
 
 Execute a bundled Tier 2 function either **locally** in an isolated Node VM (matching production `partner-functions.ts` harness semantics: no global `fetch`/`process`, scoped `console` logs, `allowedHosts`-enforced `ctx.fetch`, 5s timeout, 32 KiB JSON output cap) or **remotely** (`--live`) inside the production Cloudflare Dynamic Worker V8 sandbox via `POST /v2/partners/studio/specialists/:id/functions/test`:
