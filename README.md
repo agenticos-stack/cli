@@ -154,6 +154,32 @@ Do not request `offline_access`. Use the MCP SDK's OAuth provider to store
 each replacement token pair securely. Serialize refreshes per connection:
 reusing a rotated refresh token revokes that connection.
 
+### In-chat approvals with Codex (optional)
+
+If you haven't connected `/author` in Codex, add it once:
+
+```sh
+codex mcp add agenticos-author --url https://mcp.agenticos.hk/author
+```
+
+Complete sign-in in your browser. If Codex doesn't prompt you, run
+`codex mcp login agenticos-author`.
+
+To review draft creation, training, edits and live evaluations in chat, start
+interactive Codex with this experimental flag (tested with Codex CLI 0.180.0):
+
+```sh
+codex --enable mcp_2026_07_28
+```
+
+The flag applies only to this session. Review the proposed inputs and choose
+`approve` to let Codex continue the same request, or `deny` to stop it.
+`codex exec` cancels interactive forms. If the flag is unavailable, start
+Codex normally and use the browser review link. Reviews over 4,000 characters
+of formatted input also use the browser, even with the flag enabled.
+
+### Test and refine a private draft
+
 To continue a conversation, pass the same `thread_id` to `call_specialist` for
 the same specialist. Automatic renewal preserves the conversation when
 permissions stay the same. Reconnecting or narrowing permissions starts a
@@ -211,6 +237,8 @@ charge requires a fresh key. Calls without a key are not idempotent.
    - Discover these through SEP-2640 `skills/list`, `skills/get`, or the MCP
      methods `resources/list`, `resources/templates/list`, `resources/read`,
      `prompts/list` and `prompts/get`.
+
+### Review windows and browser approvals
 
 Saves, training and live evaluations each need a fresh decision. With automatic
 renewal enabled, you have **up to 8 hours** to review, never beyond the end of
