@@ -702,6 +702,10 @@ Eval suite format (`evals/smoke.json`):
 
 Supported assertion keys per case: `contains`, `notContains`, `regex`, `minLength`, `maxLength` (plus automatic internal pricing-opacity checks on every response).
 
+`agenticos eval` checks a local preview reply by default. Hosted static checks validate the bundle and safety rules without generating a reply. The API lists unrun output cases in `deferredCaseIds` and excludes them from the static pass rate. If every case needs a reply, the static result covers baseline validation only.
+
+Use `agenticos eval --live` to check generated output. For a data-driven Canvas, text assertions check the reply, title and filled `canvas-data`, not the template code or specialist instructions. A static pass is not a live result.
+
 **Options:**
 
 - `--dir <path>` — Specialist directory (defaults to current working directory)
@@ -1321,6 +1325,8 @@ Full projects appear as **Open in Canvas** links. To offer **Preview inline** fo
 In Chat, `window.agenticosCanvas?.artifact` supplies `{ id, version, inline, canDraft }` when the host provides private storage. Include the ID and version in your `storage` key and save compact JSON at checkpoints, not on animation frames. Handle missing storage and failed requests. Shares and standalone downloads do not provide this private context. Only when `canDraft` is true, a user action can call `agenticosCanvas.sendAction("composer.draft", { text })` with up to 1,000 characters. Chat adds it to the composer for review without sending a turn.
 
 Keep task actions such as **Copy caption** or **Download CSV** next to the work. Do not repeat the host's title bar, version selector, sharing controls, composer or job history. Use the sandbox bridge for supported interactions. A connector enables a tool, not a permanent tab or permission to act. Never simulate a platform approval or a successful receipt inside the content.
+
+**Show the saved version only in the Canvas header.** A single caption or report needs no `v1` badge in its body. In a collection, show a revision number only beside an item that changes independently. Keep before/after text with that item. After an edit, reopen the document from **Recent work** and check that the selected version and content agree.
 
 Test with the panel narrow and wide, with the connector disconnected, and after closing and reopening the work. Make sure a completed result is easy to reopen from the conversation without duplicating the editor there.
 

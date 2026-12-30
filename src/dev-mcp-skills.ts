@@ -83,6 +83,7 @@ const REF_CHAT_SURFACES_MD = `# Chat Surfaces, Chrome Freeze & Sandbox Bridge
 ## Chat Portal Chrome Freeze
 - Specialists own the conversation, Canvas deliverable body, and bundled Mini-App body — never the Chat portal frame.
 - Do NOT duplicate the host's titlebar, version picker, share controls, chat composer, job history list, or fake platform approval dialogs/receipts inside Canvas or Mini-App HTML.
+- Only the Canvas header shows the saved version. Omit version badges on single captions or reports. In a collection, independent revisions belong beside each item. Verify the content after editing and reopening from Recent work.
 - Choose the smallest surface: plain conversation -> \`render_surface\` -> \`publish_canvas\` deliverable -> bundled \`miniApp\` workspace.
 
 ## Zero-CDN Sandbox CSP

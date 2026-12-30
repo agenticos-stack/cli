@@ -500,6 +500,7 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     "## 2. Chat Portal Chrome Freeze",
     "- This specialist owns the conversation, Canvas deliverable body, and bundled Mini-App body — never the Chat portal frame.",
     "- Never duplicate the host's titlebar, version selector, sharing controls, composer input, job history sidebar, or fake platform approval dialogs/receipts inside HTML templates or `app/index.html`.",
+    "- Chat alone shows the saved Canvas version. Omit version badges on single items. In collections, show independent revisions only beside the affected items. Check the result after editing and reopening it.",
     "- Keep task-specific actions next to the work and use the sandbox bridge for host interactions.",
     "",
     "## 3. Zero-CDN Sandbox CSP & `window.agenticosCanvas` Bridge",
