@@ -53,7 +53,7 @@ agenticos publish
 # 8. Pull an existing specialist (including unpublished draft, avatar, and Mini-App assets)
 agenticos pull quote-studio
 
-# 9. Manage avatars, widgets, ratings, secrets, logs, keys, specialists, tool probes, and 80/20 payouts
+# 9. Manage avatars, widgets, ratings, secrets, logs, keys, specialists, tool probes, and payouts
 agenticos avatar set ./assets/avatar.png
 agenticos widget get
 agenticos widget set --enabled true --origin https://app.example.com --auth-mode turnstile
@@ -224,8 +224,7 @@ charge requires a fresh key. Calls without a key are not idempotent.
    with `specialists.read` to poll a long run.
 3. `train_specialist` takes feedback and returns a proposed patch, not a saved change.
    Review `update_specialist_draft` separately. Lists replace their contents;
-   `appendKnowledge` adds or replaces by filename. Send large documents across
-   several edits (64 KiB per MCP request). Use the latest revision each time.
+   `appendKnowledge` adds or replaces by filename. Send large documents across several edits (512 KiB per MCP request on /author; 64 KiB on single-role /r/:roleId). Use the latest revision each time.
 4. `evaluate_specialist` defaults to static checks. Choose `mode: "live"` to run
    the tests with inference. Review the results before making further edits.
 5. **Tier 2 and preview tools on `/author`:**
@@ -910,7 +909,7 @@ agenticos test "Walk me through the updated TVP checklist" --draft
 
 ### `agenticos earnings`
 
-Query `GET /v2/partners/payouts` and display your 80/20 hire-fee revenue summary, pending 14-day hold, available balance, paid-out totals, per-specialist breakdown, and recent payouts.
+Query `GET /v2/partners/payouts` for recorded earnings, pending holds, available balance, paid-out totals, per-specialist breakdown and recent payouts. The ledger can span multiple payout policies. `--json` includes split percentages only when the server explicitly returns them.
 
 ```bash
 agenticos earnings
@@ -1221,7 +1220,7 @@ Set `visibility: "private"` and `allowPublicShare: false` in the manifest before
 
 `pull` preserves the access settings. A subsequent upload cannot change the specialist's audience: omitted settings preserve existing access, and a mismatch returns `409 access_conflict`. Review and change access explicitly in Studio before uploading again.
 
-### Pricing Modes & 80/20 Payout Split
+### Pricing Modes & Revenue Sharing
 
 `pricing` configures your specialist's creator hire fee, which is billed and settled separately from end-user token usage metering:
 
@@ -1233,7 +1232,7 @@ Set `visibility: "private"` and `allowPublicShare: false` in the manifest before
 | `per_month`   | Must be `> 0`     | Monthly specialist hire subscription                        |
 
 - `currency` — 3-letter ISO 4217 currency code (e.g., `USD`, `EUR`, `GBP`, `HKD`, `SGD`).
-- **80/20 Revenue Split:** Partners receive **80%** of gross hire-fee revenue as net payout, while AgenticOS retains a **20%** platform fee. End-user token metering is handled by the platform and kept strictly opaque in specialist bundles and partner reporting.
+- **Revenue sharing:** Standard terms apply unless an operator disables revenue sharing for a specialist. With sharing off, new pass purchases, AI usage and metered tool calls generate no partner earnings. This does not change customer charges or previously earned amounts. A free pass alone does not disable sharing. The policy is not a manifest setting.
 
 ### Memory, Capabilities, Connectors (`capabilities.connectors[]`) & Tier 3 External Tools (`tools[]`)
 
