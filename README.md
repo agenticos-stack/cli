@@ -172,15 +172,19 @@ interactive Codex with this experimental flag (tested with Codex CLI 0.180.0):
 codex --enable mcp_2026_07_28
 ```
 
-The flag applies only to this session. Review the proposed inputs and choose
-`approve` to let Codex continue the same request, or `deny` to stop it.
+The flag applies only to this session. For a new specialist, review its name,
+purpose, contents and requested capabilities in chat. **Review full draft**
+opens the complete proposal in a signed-in, read-only page at any length.
+Decide in chat: **Save draft** (`approve`) or **Cancel** (`deny`). Labels
+depend on your client. Saving does not share, publish or run the specialist.
+
+After a confirmed save, choose whether to try a draft conversation (uses Chat
+credits), evaluate it (start with static checks), or edit it. Available actions
+depend on the connection's permissions. Saving alone starts none of them.
+
 `codex exec` cancels interactive forms. If the flag is unavailable, start
-Codex normally and use the browser review link. For a creation with more than
-4,000 characters of formatted input, including long instructions or reference
-documents, the in-chat form shows a short summary and a signed-in link to the
-complete private details. Review those details, then return to chat to decide;
-the details page has no decision buttons. Other oversized reviews use the
-browser fallback.
+Codex normally and use the browser review link. Oversized reviews for actions
+other than creation still use the browser fallback.
 
 ### Test and refine a private draft
 
@@ -261,9 +265,12 @@ Open the link while signed in; browser approval saves the draft immediately,
 without an MCP retry. Denial does not save it. The browser submits the decision
 once as a POST; the URL does not contain the proposal text.
 
-To recover the outcome without rebuilding or resubmitting the proposal, call
-`get_specialist_draft_creation` with only `{ approval_id }` on the same authorized
-connection. It reports `pending_approval`, `saved`, or `denied`; when saved,
+Clients should show the review link and keep the receipt ID internal. When
+the owner returns or a response is lost, check `get_specialist_draft_creation`
+with only `{ approval_id }` on the same authorized connection. For in-chat
+forms, the ID is in `agenticos.hk/approvalId` in the request's `_meta`.
+Do not ask the owner to copy an ID or resubmit the proposal.
+The check reports `pending_approval`, `saved`, or `denied`; when saved,
 use its slug with `get_specialist_draft({ slug })` for the current draft. An
 explicit create retry with the same ID and identical inputs returns the existing
 draft if still available; changed inputs are rejected, so start a new proposal.
