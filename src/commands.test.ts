@@ -982,9 +982,9 @@ describe("partner-cli commands & end-to-end workflows", () => {
         );
       }
       if (url.endsWith("/v2/partners/specialists/spec_kb_1/eval")) {
-        return new Response(JSON.stringify({ ok: true, data: { eval: { passed: true } } }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+        return Response.json({
+          ok: true,
+          data: { eval: { passed: true, deferredCaseIds: ["knowledge-response"] } },
         });
       }
       if (url.endsWith("/v2/partners/specialists/spec_kb_1/submit")) {
@@ -1003,6 +1003,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(uploadedFiles).toContain("knowledge/store-guide.md");
     expect(result.specialistId).toBe("spec_kb_1");
     expect(result.submissionId).toBe("spec_kb_1");
+    expect(result.warnings).toContainEqual(expect.stringContaining("agenticos eval --live"));
     expect(result.status).toBe("pending_review");
     expect(seenUrls).toEqual([
       "https://api.example.test/v2/partners/specialists",

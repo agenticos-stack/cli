@@ -640,11 +640,17 @@ export async function publishCommand(
             passRate?: number;
             totalCases?: number;
             passedCases?: number;
+            deferredCaseIds?: string[];
             caseResults?: Array<{ id?: string; passed?: boolean; reason?: string }>;
           };
         };
       } | null;
       const remoteEval = evalBody?.data?.eval;
+      if (remoteEval?.deferredCaseIds?.length) {
+        warnings.push(
+          `Hosted static checks did not run ${remoteEval.deferredCaseIds.length} output case(s). Run "agenticos eval --live" to check generated replies.`,
+        );
+      }
       if (remoteEval?.passed === false) {
         const failedDetails = (remoteEval.caseResults ?? [])
           .filter((entry) => entry.passed === false)
