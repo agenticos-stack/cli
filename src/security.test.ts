@@ -97,6 +97,15 @@ describe("security opacity and secret scanner", () => {
     ).toThrow(/Internal cost policy violation/);
   });
 
+  it("allows PDF annotation types but still reports pricing terms on the same line", () => {
+    const types = "class MarkupAnnotation extends Annotation {}";
+    expect(scanTextForSecurityIssues("worker.mjs", types)).toEqual([]);
+    for (const term of ["markup", "markupRate", "markupAnnotationCost"]) {
+      const findings = scanTextForSecurityIssues("worker.mjs", `${types} const ${term} = 5;`);
+      expect(findings.map((finding) => finding.ruleId)).toEqual(["opacity/markup-term"]);
+    }
+  });
+
   it("catches compound camelCase opacity identifiers like costBasisCents and markupRate", () => {
     const text =
       "costBasisCents providerCostMicroUsd grossMarginPct markupRate microUsdPerTokenAvg";

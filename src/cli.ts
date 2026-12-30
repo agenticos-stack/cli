@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readCredentials } from "./config.js";
 import { CliError, EXIT_CODES, type ExitCode } from "./errors.js";
-import { SPECIALIST_RELEASE_BUMPS, type SpecialistReleaseBump } from "./manifest.js";
+import { loadManifest, SPECIALIST_RELEASE_BUMPS, type SpecialistReleaseBump } from "./manifest.js";
 import { loginCommand } from "./commands/login.js";
 import { INIT_TEMPLATES, initCommand, type InitTemplate } from "./commands/init.js";
 import { validateCommand } from "./commands/validate.js";
@@ -78,6 +78,7 @@ const VALUE_FLAGS = new Set([
   "inspect-proposal",
   "label",
   "limit",
+  "locale",
   "max-testers",
   "max-messages",
   "mcp-url",
@@ -252,6 +253,7 @@ export function cliHelpText(): string {
     "  train --apply-proposal <file> --reviewed-sha256 <hash>   Apply the reviewed patch locally",
     "  test <prompt>          Run a live pre-publish test turn via MCP (--draft, --model)",
     "  probe <endpointUrl>    Probe an external http_get or mcp endpoint via the SSRF sandbox",
+    "  preview welcome [--locale en|zhHk] [--dir <path>]  Inspect local welcome choices without sending",
     "  preview [create|list|revoke]  Create, list, or revoke draft preview links for testers",
     "    create --guest [--max-testers 1..100] [--max-messages 1..1000] [--trial-tokens 1..1000000]",
     "    Guest defaults: 5 testers, 100 messages, 100000 trial tokens, 7d expiry; no signup or paid wallet use.",
@@ -857,6 +859,60 @@ export async function runCli(
 
       case "preview": {
         const rawSub = parsed.positionals[0]?.trim().toLowerCase();
+        if (rawSub === "welcome") {
+          if (
+            parsed.positionals.length !== 1 ||
+            Object.keys(parsed.flags).some((flag) => !["dir", "locale", "json"].includes(flag))
+          ) {
+            throw new CliError(
+              EXIT_CODES.USAGE_ERROR,
+              "Usage: agenticos preview welcome [--locale en|zhHk] [--dir <path>] [--json]",
+            );
+          }
+          const locale = stringFlag(parsed.flags, "locale") ?? "en";
+          if (locale !== "en" && locale !== "zhHk") {
+            throw new CliError(EXIT_CODES.USAGE_ERROR, "Flag --locale must be en or zhHk.");
+          }
+          const manifest = loadManifest(stringFlag(parsed.flags, "dir")).manifest;
+          const localized = manifest.locales?.[locale];
+          const actions =
+            localized?.starterActions ??
+            (localized?.starterPrompts ?? manifest.starterPrompts ?? []).map((prompt) => ({
+              label: prompt,
+              prompt,
+              icon: "message",
+              action: "send",
+            }));
+          const welcome = {
+            locale,
+            title: localized?.title ?? manifest.name,
+            welcomeMessage: localized?.welcomeMessage ?? null,
+            welcomeHint: localized?.welcomeHint ?? null,
+            actions,
+          };
+          if (parsed.json) {
+            writeJson({ ok: true, command, ...welcome });
+          } else {
+            const lines = [
+              `Local welcome preview (${locale}): ${welcome.title}`,
+              welcome.welcomeMessage ?? "(No welcome message authored)",
+              ...(welcome.welcomeHint ? [welcome.welcomeHint] : []),
+              ...actions.map((item, index) => {
+                const behavior =
+                  item.action === "draft"
+                    ? "insert editable message"
+                    : item.action === "example"
+                      ? "send as example"
+                      : "send message";
+                return `${index + 1}. ${item.label} [${item.icon}] — ${behavior}\n   ${item.prompt}`;
+              }),
+              ...(actions.length ? [] : ["(No starter choices authored)"]),
+              "Preview only: nothing was sent. Runtime may supply defaults for unauthored content.",
+            ];
+            io.stdout(`${lines.join("\n")}\n`);
+          }
+          return EXIT_CODES.OK;
+        }
         let action: PreviewAction = "create";
         let linkId: string | undefined;
         if (rawSub === undefined || rawSub === "create") {
@@ -869,7 +925,7 @@ export async function runCli(
         } else {
           throw new CliError(
             EXIT_CODES.USAGE_ERROR,
-            `Unknown preview subcommand: ${rawSub}. Use create, list, or revoke.`,
+            `Unknown preview subcommand: ${rawSub}. Use welcome, create, list, or revoke.`,
           );
         }
         if (parsed.positionals.length > (action === "revoke" ? 2 : rawSub ? 1 : 0)) {

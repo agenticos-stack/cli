@@ -48,7 +48,8 @@ const OPACITY_RULES: readonly ScannerRule[] = [
   {
     ruleId: "opacity/markup-term",
     category: "opacity",
-    pattern: /\bmarkup/i,
+    // PDF markup annotations are document objects, not a pricing field.
+    pattern: /\bmarkup(?!annotations?\b)/i,
     message: "Internal pricing term 'markup' must never be exposed in specialist bundles",
   },
   {

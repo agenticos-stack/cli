@@ -784,6 +784,31 @@ export const specialistReleaseNotesSchema = z
   );
 export type SpecialistReleaseNotes = z.infer<typeof specialistReleaseNotesSchema>;
 
+const starterActionsSchema = z
+  .array(
+    z.strictObject({
+      label: z.string().trim().min(1).max(60),
+      prompt: z.string().trim().min(1).max(300),
+      icon: z.enum(["plus", "edit", "eye", "tag", "file", "search", "chart", "message"]),
+      action: z.enum(["send", "draft", "example"]),
+    }),
+  )
+  .min(1)
+  .max(4)
+  .superRefine((actions, ctx) => {
+    const labels = new Set<string>();
+    actions.forEach((action, index) => {
+      if (labels.has(action.label)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "label"],
+          message: "Starter action labels must be unique within a locale",
+        });
+      }
+      labels.add(action.label);
+    });
+  });
+
 /** Zod schema for `agenticos.specialist.json`. */
 export const specialistManifestSchema = z
   .strictObject({
@@ -868,6 +893,8 @@ export const specialistManifestSchema = z
             title: z.string().trim().min(1).max(120).optional(),
             summary: z.string().trim().min(1).max(500).optional(),
             welcomeMessage: z.string().trim().min(1).max(320).optional(),
+            welcomeHint: z.string().trim().min(1).max(160).optional(),
+            starterActions: starterActionsSchema.optional(),
             starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
           })
           .optional(),
@@ -876,6 +903,8 @@ export const specialistManifestSchema = z
             title: z.string().trim().min(1).max(120).optional(),
             summary: z.string().trim().min(1).max(500).optional(),
             welcomeMessage: z.string().trim().min(1).max(320).optional(),
+            welcomeHint: z.string().trim().min(1).max(160).optional(),
+            starterActions: starterActionsSchema.optional(),
             starterPrompts: z.array(z.string().trim().min(1).max(300)).min(1).max(4).optional(),
           })
           .optional(),
