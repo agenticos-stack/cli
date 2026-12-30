@@ -77,11 +77,20 @@ agenticos logout
 
 ## Author a private specialist from an MCP client
 
-Connect to `https://mcp.agenticos.hk/specialists` and choose account-wide access.
-No hire or CLI installation is required. Authoring is optional; reconnect to grant
-`specialists.author.read` (including private instructions and documents),
-`specialists.author.write` (draft changes) and `specialists.author.test` (training,
-evaluation and draft runs). Individual `/r/:roleId` servers do not author specialists.
+Add `https://mcp.agenticos.hk/author` as a Streamable HTTP server in your MCP
+client. Sign in and grant the permissions you need. You can create, train and
+test a private draft without hiring it or installing the CLI.
+
+- `specialists.author.read` — Read your drafts, including private instructions and documents.
+- `specialists.author.write` — Create drafts and save edits.
+- `specialists.author.test` — Train, evaluate and test drafts.
+- `specialists.run` and `specialists.read` — Run a draft conversation and poll its status.
+
+If you already use `https://mcp.agenticos.hk/specialists` to find, hire or run
+specialists, keep that connection. The hub accepts explicitly requested authoring
+scopes but does not advertise them during OAuth setup. If your client doesn't
+offer those permissions, add `/author` as a separate connection. Individual
+`/r/:roleId` servers do not support authoring.
 
 For longer sessions, select **Keep this connection working beyond 15 minutes**
 when connecting. This is optional and allows renewal for up to 30 days from
@@ -99,6 +108,12 @@ separate conversation, even if you reuse the label. To poll an earlier run
 with `get_run_status`, keep the original connection and permissions. Normal
 token renewal works; a new connection cannot retrieve the previous answer
 by run ID. Testing a private draft uses Chat credits but does not hire it.
+
+For completed runs, prefer `text` when present. `result_summary` contains at
+most 1,000 characters. Polling and keyed retries can return the longer answer
+while it is retained on the original connection with `specialists.read` and
+`specialists.run`. If a run fails with `output_limit`, request a shorter
+answer or split the task; the specialist does not automatically run it again.
 
 For live MCP `call_specialist`, or `ask` and `run_task` on a dedicated
 specialist server, generate a unique opaque `idempotency_key` before each
@@ -124,14 +139,25 @@ charge requires a fresh key. Calls without a key are not idempotent.
    several edits (64 KiB per MCP request). Use the latest revision each time.
 4. `evaluate_specialist` defaults to static checks. Choose `mode: "live"` to run
    the tests with inference. Review the results before making further edits.
-5. **Expanded Tier 2 & preview authoring tools on `https://mcp.agenticos.hk/specialists` (and `https://mcp.agenticos.hk/author`):**
+5. **Tier 2 and preview tools on `/author`:**
    - **Bundled Functions (Tier 2):** `upsert_specialist_function` (supports `mcp_expose: true` with strict Draft-7 JSON Schema validation; rejects `thread_state: true`), `delete_specialist_function`, and `test_specialist_function` (runs inside the real V8 isolate with host-pinned secrets).
    - **Bundled Skills (Tier 2):** `upsert_specialist_skill` (add or update a Markdown skill on the current draft revision with optional `mcp_visibility: "entitled" | "private"` — `"private"` hides the skill from all MCP layers while keeping it active inside server-side `ask`).
    - **Canvas Templates & Mini-App (Tier 2):** `upsert_specialist_template`, `delete_specialist_template`, and `set_specialist_mini_app` (automatically validated against zero-CDN sandbox HTML rules).
    - **Per-User SQLite Storage (Tier 2):** `set_specialist_storage` sets, updates, or clears (`clear: true`) the declarative `app-storage/v1` descriptor and contiguous migrations on the current draft revision (validated against schema, byte caps, and secret/injection scanners).
    - **Private Draft Previews:** `create_specialist_preview`, `list_specialist_previews`, and `revoke_specialist_preview`.
    - **Secret Metadata:** `list_specialist_secrets` lists masked names/hosts/headers (never plaintext values; set or rotate secret values via Partner Studio or `agenticos secrets set`).
-6. **SEP-2640 Skills over MCP & Prompts:** Both `https://mcp.agenticos.hk/specialists` and local `agenticos dev` (`/mcp`) expose SEP-2640 `skills/list`, `skills/get`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get` (`design-specialist`, `review-specialist-bundle`), serving `skill://agenticos-specialist-dev/SKILL.md` (plus `references/chat-surfaces.md`, `references/visual-standards.md`, `references/tool-architecture.md`) and bundled specialist skills (`skill://specialists/<slug>/<skill-name>/SKILL.md`).
+6. **Skills and prompts:** Both `/author` and local `agenticos dev` (`/mcp`)
+   offer the `design-specialist` and `review-specialist-bundle` prompts. Read
+   `skill://agenticos-specialist-dev/SKILL.md` for the developer guide and its
+   references: `references/chat-surfaces.md`, `references/visual-standards.md`
+   and `references/tool-architecture.md`.
+   - On `/author`, use `skill://drafts/<slug>/<skill-name>/SKILL.md` for your
+     draft skills with `specialists.author.read`.
+   - Local bundles and entitled specialists on the hub use
+     `skill://specialists/<slug>/<skill-name>/SKILL.md`.
+   - Discover these through SEP-2640 `skills/list`, `skills/get`, or the MCP
+     methods `resources/list`, `resources/templates/list`, `resources/read`,
+     `prompts/list` and `prompts/get`.
 
 Saves, training and live evaluations each need a fresh decision. With automatic
 renewal enabled, you have **up to 8 hours** to review, never beyond the end of
@@ -151,8 +177,8 @@ If not, ask for a new review without the old `approval_id`, `requestState` or
 `inputResponses`. Review any newer draft revision before retrying. Studio can
 copy these directions without copying private content.
 
-Keep publication, access changes, widgets, secrets and executable bundles in
-the Partner tools. REST specialist management now requires `partners.manage`
+Use the Partner tools to publish, change access, configure widgets or set
+secret values. REST specialist management requires `partners.manage`
 on API keys. Run `agenticos login` again to replace older CLI credentials.
 Ordinary consumer keys do not gain management or authoring permissions.
 
