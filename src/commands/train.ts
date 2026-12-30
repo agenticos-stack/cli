@@ -16,6 +16,7 @@ import {
   MANIFEST_FILENAME,
   loadManifest,
   resolveManifestPath,
+  skillEntryPath,
   type SpecialistManifest,
   type SpecialistTool,
 } from "../manifest.js";
@@ -180,7 +181,10 @@ function isSharedDestination(
           : false;
   return (
     containsPath(other) ||
-    (kind === "skills" ? (bundle.manifest.knowledge ?? []) : bundle.manifest.skills).includes(path)
+    (kind === "skills"
+      ? (bundle.manifest.knowledge ?? [])
+      : bundle.manifest.skills.map(skillEntryPath)
+    ).includes(path)
   );
 }
 
@@ -198,7 +202,9 @@ function reviewedChanges(
   const seen = new Set<string>();
   for (const kind of ["skills", "knowledge"] as const) {
     const existing = bundle.manifest[kind] ?? [];
-    const paths = [...existing];
+    const entries = [...existing];
+    const entryPathOf = (entry: (typeof entries)[number]) =>
+      typeof entry === "string" ? entry : skillEntryPath(entry);
     for (const item of patch[kind] ?? []) {
       if (
         !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,76}\.md$/.test(item.filename) ||
@@ -210,14 +216,14 @@ function reviewedChanges(
       if (seen.has(path)) proposalError(`Duplicate proposal destination: ${path}`);
       seen.add(path);
       const abs = safeDestination(bundle.rootDir, path);
-      const index = paths.indexOf(path);
+      const index = entries.findIndex((entry) => entryPathOf(entry) === path);
       if (item.action === "remove") {
         if (index < 0) proposalError(`Cannot remove unlisted file: ${path}`);
         if (isSharedDestination(bundle, kind, path)) {
           proposalError(`Proposal destination is shared with another bundle asset: ${path}`);
         }
         changes.push({ path, before: readFileSync(abs, "utf8"), after: null });
-        paths.splice(index, 1);
+        entries.splice(index, 1);
         continue;
       }
       if (item.content === undefined || !item.content.trim())
@@ -229,9 +235,9 @@ function reviewedChanges(
       const before = index < 0 ? null : readFileSync(abs, "utf8");
       const after = `${item.content.trimEnd()}\n`;
       if (before !== after) changes.push({ path, before, after });
-      if (index < 0) paths.push(path);
+      if (index < 0) entries.push(path);
     }
-    if (JSON.stringify(paths) !== JSON.stringify(existing)) manifest[kind] = paths;
+    if (JSON.stringify(entries) !== JSON.stringify(existing)) manifest[kind] = entries;
   }
   const manifestAfter = `${JSON.stringify(manifest, null, 2)}\n`;
   if (JSON.stringify(manifest) !== JSON.stringify(JSON.parse(bundle.rawManifestText))) {
@@ -329,15 +335,31 @@ export function applyTrainProposal(options: {
   // Removals have no file change; each removed path must already be listed.
   const next = expectedManifest ?? currentManifest;
   for (const kind of ["skills", "knowledge"] as const) {
-    const oldPaths = bundle.manifest[kind] ?? [];
-    const nextPaths = next[kind] ?? [];
-    if (
-      !Array.isArray(nextPaths) ||
-      nextPaths.some((p) => typeof p !== "string") ||
-      new Set(nextPaths).size !== nextPaths.length
-    )
+    const oldPaths =
+      kind === "skills"
+        ? bundle.manifest.skills.map(skillEntryPath)
+        : (bundle.manifest.knowledge ?? []);
+    const rawNext = next[kind] ?? [];
+    if (!Array.isArray(rawNext)) proposalError("Invalid proposal manifest paths.");
+    const nextPaths: string[] = [];
+    for (const entry of rawNext) {
+      if (typeof entry === "string") {
+        nextPaths.push(entry);
+      } else if (
+        kind === "skills" &&
+        entry &&
+        typeof entry === "object" &&
+        !Array.isArray(entry) &&
+        typeof (entry as Record<string, unknown>).path === "string"
+      ) {
+        nextPaths.push((entry as Record<string, unknown>).path as string);
+      } else {
+        proposalError("Invalid proposal manifest paths.");
+      }
+    }
+    if (new Set(nextPaths).size !== nextPaths.length)
       proposalError("Invalid proposal manifest paths.");
-    for (const path of nextPaths as string[]) {
+    for (const path of nextPaths) {
       if (
         !oldPaths.includes(path) &&
         !proposal.changes.some((c) => c.path === path && c.before === null)
@@ -347,14 +369,14 @@ export function applyTrainProposal(options: {
     }
     for (const path of oldPaths) {
       if (
-        !(nextPaths as string[]).includes(path) &&
+        !nextPaths.includes(path) &&
         !proposal.changes.some((c) => c.path === path && c.after === null)
       ) {
         proposalError(`Unreviewed manifest removal: ${path}`);
       }
     }
     for (const change of proposal.changes.filter((c) => c.path.startsWith(`${kind}/`))) {
-      if ((nextPaths as string[]).includes(change.path) !== (change.after !== null))
+      if (nextPaths.includes(change.path) !== (change.after !== null))
         proposalError(`Invalid proposal destination: ${change.path}`);
       if (change.before === null && oldPaths.includes(change.path))
         proposalError(`Invalid new file: ${change.path}`);
@@ -503,14 +525,14 @@ export async function trainCommand(options: TrainCommandOptions): Promise<TrainC
         const fileName = sanitizeMdName(item.filename, `skill-${i + 1}.md`);
         const relPath = `skills/${fileName}`;
         if (item.action === "remove") {
-          nextManifest.skills = nextManifest.skills.filter((p) => p !== relPath);
+          nextManifest.skills = nextManifest.skills.filter((p) => skillEntryPath(p) !== relPath);
           manifestDirty = true;
         } else {
           const abs = resolveManifestPath(loadedManifest.rootDir, relPath);
           mkdirSync(dirname(abs), { recursive: true });
           writeFileSync(abs, `${(item.content ?? "").trimEnd()}\n`, "utf8");
           filesModified.push(relPath);
-          if (!nextManifest.skills.includes(relPath)) {
+          if (!nextManifest.skills.some((p) => skillEntryPath(p) === relPath)) {
             nextManifest.skills.push(relPath);
             manifestDirty = true;
           }

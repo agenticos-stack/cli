@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { specialistManifestSchema } from "./manifest.js";
+import {
+  normalizeMcpFunctionSchema,
+  skillEntryMcpVisibility,
+  skillEntryPath,
+  specialistFunctionSchema,
+  specialistManifestSchema,
+  validateMcpFunctionSchema,
+} from "./index.js";
 
 const tool = {
   name: "forecast",
@@ -97,5 +104,63 @@ describe("specialist context manifest", () => {
     ]) {
       expect(specialistManifestSchema.safeParse({ ...manifest, capabilities }).success).toBe(false);
     }
+  });
+
+  it("enforces mcpExpose Draft-7 schema parity, threadState block, and skill mcpVisibility", () => {
+    const validParams = {
+      type: "object",
+      properties: { city: { type: "string", minLength: 1 } },
+      required: ["city"],
+    };
+    const normalized = normalizeMcpFunctionSchema(validParams);
+    expect(normalized).toEqual({
+      type: "object",
+      properties: { city: { type: "string", minLength: 1 } },
+      required: ["city"],
+      additionalProperties: false,
+    });
+    expect(
+      validateMcpFunctionSchema({ type: "object", properties: {}, additionalProperties: true }).ok,
+    ).toBe(false);
+    expect(
+      validateMcpFunctionSchema({ type: "object", properties: { a: { $ref: "#/$defs/a" } } }).ok,
+    ).toBe(false);
+
+    const baseFn = {
+      name: "get_quote",
+      description: "Compute deterministic quote.",
+      entry: "functions/get_quote.ts",
+    };
+    expect(specialistFunctionSchema.safeParse(baseFn).success).toBe(true);
+    expect(
+      specialistFunctionSchema.safeParse({ ...baseFn, mcpExpose: true, parameters: validParams })
+        .success,
+    ).toBe(true);
+    expect(
+      specialistFunctionSchema.safeParse({
+        ...baseFn,
+        mcpExpose: true,
+        threadState: true,
+        parameters: validParams,
+      }).success,
+    ).toBe(false);
+    expect(
+      specialistFunctionSchema.safeParse({
+        ...baseFn,
+        mcpExpose: true,
+        parameters: { type: "object", properties: {}, additionalProperties: true },
+      }).success,
+    ).toBe(false);
+
+    const parsedManifest = specialistManifestSchema.parse({
+      ...manifest,
+      skills: ["skills/public.md", { path: "skills/private.md", mcpVisibility: "private" }],
+      functions: [{ ...baseFn, mcpExpose: true, parameters: validParams }],
+    });
+    expect(parsedManifest.skills.map(skillEntryPath)).toEqual([
+      "skills/public.md",
+      "skills/private.md",
+    ]);
+    expect(parsedManifest.skills.map(skillEntryMcpVisibility)).toEqual(["entitled", "private"]);
   });
 });

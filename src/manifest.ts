@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "nod
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { CliError, EXIT_CODES } from "./errors.js";
+import { validateMcpFunctionSchema } from "./mcp-schema.js";
 import { specialistStorageManifestSchema } from "./storage.js";
 
 /** Canonical specialist manifest filename expected in a specialist directory. */
@@ -250,6 +251,30 @@ export const specialistToolSchema = z.union([
 ]);
 export type SpecialistTool = z.infer<typeof specialistToolSchema>;
 
+/** MCP exposure visibility for a bundled specialist skill (`"entitled"` default; `"private"` hides from all MCP surfaces while keeping active in server-side `ask`). */
+export const specialistSkillMcpVisibilitySchema = z.enum(["entitled", "private"]);
+export type SpecialistSkillMcpVisibility = z.infer<typeof specialistSkillMcpVisibilitySchema>;
+
+/** Skill entry in `agenticos.specialist.json`: either a plain path string or `{ path, mcpVisibility? }`. */
+export const specialistSkillEntrySchema = z.union([
+  safeRelativePathSchema,
+  z.strictObject({
+    path: safeRelativePathSchema,
+    mcpVisibility: specialistSkillMcpVisibilitySchema.optional(),
+  }),
+]);
+export type SpecialistSkillEntry = z.infer<typeof specialistSkillEntrySchema>;
+
+/** Extract the relative file path from a string or object skill entry. */
+export function skillEntryPath(entry: SpecialistSkillEntry): string {
+  return typeof entry === "string" ? entry : entry.path;
+}
+
+/** Extract the normalized MCP visibility from a string or object skill entry. */
+export function skillEntryMcpVisibility(entry: SpecialistSkillEntry): SpecialistSkillMcpVisibility {
+  return typeof entry === "string" ? "entitled" : (entry.mcpVisibility ?? "entitled");
+}
+
 /** Sandboxed V8 isolate JS/MJS/TS function declaration (zero direct network; optional host-pinned ctx.fetch). */
 export const specialistFunctionSchema = z
   .strictObject({
@@ -268,11 +293,34 @@ export const specialistFunctionSchema = z
     allowedHosts: z.array(z.string().trim().min(1).max(255)).max(4).optional(),
     readOnly: z.boolean().optional(),
     threadState: z.boolean().optional(),
+    mcpExpose: z.boolean().optional(),
     billing: specialistFunctionBillingSchema.optional(),
   })
-  .refine((fn) => !fn.threadState || !fn.allowedHosts?.length, {
-    message: "threadState functions cannot declare allowedHosts",
-    path: ["threadState"],
+  .superRefine((fn, ctx) => {
+    if (fn.threadState && fn.allowedHosts?.length) {
+      ctx.addIssue({
+        code: "custom",
+        message: "threadState functions cannot declare allowedHosts",
+        path: ["threadState"],
+      });
+    }
+    if (fn.mcpExpose === true) {
+      if (fn.threadState === true) {
+        ctx.addIssue({
+          code: "custom",
+          message: "mcpExpose functions cannot use threadState",
+          path: ["threadState"],
+        });
+      }
+      const checked = validateMcpFunctionSchema(fn.parameters);
+      if (!checked.ok) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Invalid MCP function parameters schema: ${checked.errors[0]}`,
+          path: ["parameters"],
+        });
+      }
+    }
   });
 export type SpecialistFunction = z.infer<typeof specialistFunctionSchema>;
 
@@ -779,7 +827,7 @@ export const specialistManifestSchema = z
     sampleShareId: publicShareIdSchema.optional(),
     summary: z.string().trim().min(1).max(500),
     promptFile: safeRelativePathSchema,
-    skills: z.array(safeRelativePathSchema),
+    skills: z.array(specialistSkillEntrySchema),
     knowledge: z.array(safeRelativePathSchema).optional(),
     templates: z.array(safeRelativePathSchema).optional(),
     tools: z.array(specialistToolSchema),
@@ -941,7 +989,7 @@ export const specialistManifestSchema = z
     const required = manifest.imageReview?.requiredSkill;
     if (required === undefined) return;
     const matches = manifest.skills.filter(
-      (path) => (path.split("/").pop() ?? "").replace(/\.md$/i, "") === required,
+      (entry) => (skillEntryPath(entry).split("/").pop() ?? "").replace(/\.md$/i, "") === required,
     );
     if (
       manifest.imageReview?.workflow !== "guided" ||

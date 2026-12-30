@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { DEFAULT_API_URL, readCredentials, type ConfigLocationOptions } from "../config.js";
 import { runPartnerFunctionLocally } from "../function-bundler.js";
-import { MINI_APP_ASSET_NAME_RE } from "../manifest.js";
+import { MINI_APP_ASSET_NAME_RE, skillEntryPath } from "../manifest.js";
 import { assertNoInternalCostLeak } from "../security.js";
 import {
   generateLocalSpecialistReply,
@@ -1425,7 +1425,7 @@ export async function startDevServer(options: DevCommandOptions = {}): Promise<D
       for (const rel of [
         initialBundle.manifest.promptFile,
         initialBundle.manifest.evalsFile,
-        ...initialBundle.manifest.skills,
+        ...initialBundle.manifest.skills.map(skillEntryPath),
         ...(initialBundle.manifest.knowledge ?? []),
         ...(initialBundle.manifest.templates ?? []),
         ...(initialBundle.manifest.functions ?? []).map((f) => f.entry),
