@@ -264,7 +264,7 @@ export function cliHelpText(): string {
     "  status [slug]          Inspect remote status, SHA-256 digest, pricing, and eval summary",
     "  discard-draft [slug]   Discard unpublished draft changes for a specialist",
     "  delete <slug> --force  Permanently delete an owned specialist",
-    "  earnings               Query GET /v2/partners/payouts and display 80/20 payout summary",
+    "  earnings               Query GET /v2/partners/payouts and display payout totals by specialist",
     "",
     "Global Options:",
     "  --profile <name>       Select credential profile (~/.agenticos/credentials.<name>.json)",

@@ -2922,6 +2922,9 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(res.payouts.summary.availableCents).toBe(1000);
     expect(res.payouts.summary.paidOutCents).toBe(600);
     expect(res.payouts.summary.totalTokensConsumed).toBe(12345);
+    expect(res.payouts.revenueSharePartnerPct).toBeUndefined();
+    expect(res.payouts.revenueSharePlatformPct).toBeUndefined();
+    expect(res.formatted).not.toMatch(/Revenue Split|\d+%/);
     expect(res.formatted).toContain("HKD 30.03");
     expect(res.formatted).toContain("HKD 24.00");
     expect(res.formatted).toContain("active (payouts enabled)");

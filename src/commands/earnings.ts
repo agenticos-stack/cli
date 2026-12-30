@@ -18,8 +18,9 @@ export const partnerPayoutsResponseSchema = z.object({
     .string()
     .regex(/^[A-Z]{3}$/)
     .default("HKD"),
-  revenueSharePartnerPct: z.number().min(0).max(100).default(80),
-  revenueSharePlatformPct: z.number().min(0).max(100).default(20),
+  // Only older, single-rate responses declare a split. A ledger can span different policies.
+  revenueSharePartnerPct: z.number().min(0).max(100).optional(),
+  revenueSharePlatformPct: z.number().min(0).max(100).optional(),
   summary: z.object({
     grossRevenueCents: z.number().int().nonnegative(),
     platformFeeCents: z.number().int().nonnegative(),
@@ -150,8 +151,6 @@ function normalizePayoutsPayload(rawPayload: unknown): PartnerPayoutsResponse {
     const nonReversedCount = live.entries.filter((e) => e.status !== "reversed").length;
     return partnerPayoutsResponseSchema.parse({
       currency,
-      revenueSharePartnerPct: 80,
-      revenueSharePlatformPct: 20,
       summary: {
         grossRevenueCents: live.summary.totalGrossCents,
         platformFeeCents: live.summary.totalPlatformFeeCents,
@@ -189,15 +188,19 @@ function formatCurrency(cents: number, currency: string): string {
   return `${currency} ${(cents / 100).toFixed(2)}`;
 }
 
-/** Render a clean 80/20 partner earnings summary without internal cost-basis details. */
+/** Report settled amounts without inferring a single rate from the current policy. */
 export function formatEarningsSummary(data: PartnerPayoutsResponse): string {
   const { currency, revenueSharePartnerPct, revenueSharePlatformPct, summary } = data;
+  const split =
+    revenueSharePartnerPct !== undefined && revenueSharePlatformPct !== undefined
+      ? ` (${revenueSharePartnerPct}/${revenueSharePlatformPct} Revenue Split)`
+      : "";
   const lines = [
-    `Partner Earnings Summary (${revenueSharePartnerPct}/${revenueSharePlatformPct} Revenue Split)`,
+    `Partner Earnings Summary${split}`,
     `  Total Hires:      ${summary.totalHires}`,
-    `  Gross Hire Rev:   ${formatCurrency(summary.grossRevenueCents, currency)}`,
-    `  Platform Fee (${revenueSharePlatformPct}%): ${formatCurrency(summary.platformFeeCents, currency)}`,
-    `  Net Share (${revenueSharePartnerPct}%):    ${formatCurrency(summary.netPayoutCents, currency)}`,
+    `  Gross Revenue:    ${formatCurrency(summary.grossRevenueCents, currency)}`,
+    `  Platform Fee:     ${formatCurrency(summary.platformFeeCents, currency)}`,
+    `  Net Share:        ${formatCurrency(summary.netPayoutCents, currency)}`,
     `  Pending (14d):    ${formatCurrency(summary.pendingHoldCents, currency)}`,
     `  Available:        ${formatCurrency(summary.availableCents, currency)}`,
     `  Paid Out:         ${formatCurrency(summary.paidOutCents, currency)}`,
@@ -240,7 +243,7 @@ export function formatEarningsSummary(data: PartnerPayoutsResponse): string {
   return formatted;
 }
 
-/** Query `GET /v2/partners/payouts` and return both validated data and formatted 80/20 summary. */
+/** Query `GET /v2/partners/payouts` and return validated data and the formatted summary. */
 export async function earningsCommand(
   options: EarningsCommandOptions = {},
 ): Promise<EarningsCommandResult> {
