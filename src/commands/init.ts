@@ -165,6 +165,68 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     version: "0.1.0",
     category,
     summary: `Domain specialist for ${name} workflows, structured checklists, and verifiable deliverables.`,
+    locales: {
+      en: {
+        welcomeMessage: "What would you like help with today?",
+        welcomeHint: "Choose a starting point, or tell me what you need.",
+        starterActions: [
+          {
+            label: "Plan a task",
+            prompt: "Help me plan a task. Ask me what I want to achieve first.",
+            icon: "plus",
+            action: "send",
+          },
+          {
+            label: "Improve a draft",
+            prompt: "Help me improve a draft. Ask me to share it first.",
+            icon: "edit",
+            action: "send",
+          },
+          {
+            label: "Review an idea",
+            prompt: "Help me review an idea. Ask me to describe it first.",
+            icon: "eye",
+            action: "send",
+          },
+          {
+            label: "See an example",
+            prompt: "Show me a fictional example of a simple project checklist.",
+            icon: "file",
+            action: "example",
+          },
+        ],
+      },
+      zhHk: {
+        welcomeMessage: "今日想我幫你做啲咩？",
+        welcomeHint: "揀個方向開始，或者直接話我知你需要咩。",
+        starterActions: [
+          {
+            label: "計劃一件事",
+            prompt: "幫我計劃一件事，先問我想達成咩目標。",
+            icon: "plus",
+            action: "send",
+          },
+          {
+            label: "改好一份草稿",
+            prompt: "幫我改善草稿，先請我分享內容。",
+            icon: "edit",
+            action: "send",
+          },
+          {
+            label: "睇睇一個想法",
+            prompt: "幫我檢視一個想法，先問我詳細內容。",
+            icon: "eye",
+            action: "send",
+          },
+          {
+            label: "睇個例子",
+            prompt: "用虛構例子示範一份簡單嘅項目清單。",
+            icon: "file",
+            action: "example",
+          },
+        ],
+      },
+    },
     promptFile: "prompts/system.md",
     skills: ["skills/checklist.md"],
     tools: [],

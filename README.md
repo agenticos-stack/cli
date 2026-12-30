@@ -75,6 +75,59 @@ agenticos logout
 
 ---
 
+## Author the welcome screen
+
+`agenticos init` creates English and Cantonese starter copy. Replace it with
+choices specific to your specialist before publishing. In each of `locales.en`
+and `locales.zhHk`, `welcomeMessage` is an optional question (1–320 characters)
+and `welcomeHint` an optional hint (1–160). `starterActions` is an optional
+array of 1–4 objects; each must contain only `label` (1–60), `prompt` (1–300),
+`icon`, and `action`. Strings are trimmed, cannot be empty, and labels must be
+unique after trimming within each locale. Icons are `plus`, `edit`, `eye`,
+`tag`, `file`, `search`, `chart`, or `message`; actions are `send`, `draft`,
+or `example`.
+
+```json
+{
+  "welcomeMessage": "What would you like to plan?",
+  "welcomeHint": "Choose a starting point or describe your task.",
+  "starterActions": [
+    {
+      "label": "Plan a task",
+      "prompt": "Help me plan a task. Ask me what I want to achieve first.",
+      "icon": "plus",
+      "action": "send"
+    }
+  ]
+}
+```
+
+This fragment belongs inside a locale; keep the other required manifest fields.
+A visitor deliberately selects a choice: `send` sends its prompt as a user
+message, `draft` inserts editable text without sending, and `example` sends a
+fictional sample via the example path, not as personal information. Nothing
+is sent automatically. Ask for one needed detail first; don't assume facts,
+files, prices or permission to perform third-party actions.
+
+```bash
+agenticos validate
+agenticos preview welcome --locale en
+agenticos preview welcome --locale zhHk
+agenticos publish --dry-run
+# After authentication, pull the effective draft (or live bundle if no draft):
+agenticos pull my-specialist --dir ./my-specialist
+```
+
+The local preview requires no credentials or network, displays labels, icons,
+prompts and their behavior, and sends nothing. It previews authored content rather
+than all runtime defaults. `--json` provides machine-readable output. Validate
+and dry-run report invalid paths, limits, enums, duplicate labels and unexpected
+action keys; fix the indicated manifest field before continuing. Pull preserves
+the welcome fields. Existing top-level or locale `starterPrompts` files remain
+valid; when actions are present, their prompts take precedence. For new content
+use `starterActions` instead of duplicating `starterPrompts` in that locale.
+Previewing a legacy locale shows its string prompts as send choices.
+
 ## Author a private specialist from an MCP client
 
 Add `https://mcp.agenticos.hk/author` as a Streamable HTTP server in your MCP

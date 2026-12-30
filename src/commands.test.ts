@@ -60,6 +60,100 @@ afterEach(() => {
 });
 
 describe("partner-cli commands & end-to-end workflows", () => {
+  it("round-trips localized welcome actions through validate, dry-run, pull and preview", async () => {
+    const dir = makeTempDir();
+    const init = initCommand({ slug: "welcome-helper", targetDir: dir });
+    const manifest = init.manifest;
+    expect(manifest.locales?.en?.starterActions).toHaveLength(4);
+    expect(manifest.locales?.zhHk?.starterActions).toHaveLength(4);
+    expect(validateCommand({ dir }).valid).toBe(true);
+    const dryRun = await publishCommand({ dir, dryRun: true });
+    expect(dryRun.payloadPreview?.manifest.locales).toEqual(manifest.locales);
+
+    const pullDir = makeTempDir();
+    const pulled = await pullCommand({
+      slug: manifest.slug,
+      dir: pullDir,
+      apiKey: "test",
+      apiUrl: "https://api.example.test",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            specialistId: "spec_test",
+            slug: manifest.slug,
+            roleId: manifest.roleId,
+            name: manifest.name,
+            status: "draft",
+            manifest,
+            files: ["prompts/system.md", "skills/checklist.md", "evals/smoke.json"].map((path) => ({
+              path,
+              content: readFileSync(join(dir, path), "utf8"),
+            })),
+          }),
+          { status: 200 },
+        ),
+    });
+    expect(pulled.manifest.locales).toEqual(manifest.locales);
+    expect(JSON.parse(readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8")).locales).toEqual(
+      manifest.locales,
+    );
+    let output = "";
+    const io = {
+      stdout: (text: string) => {
+        output += text;
+      },
+      stderr: (text: string) => {
+        output += text;
+      },
+    };
+    expect(await runCli(["preview", "welcome", "--dir", pullDir, "--locale", "zhHk"], { io })).toBe(
+      EXIT_CODES.OK,
+    );
+    expect(output).toContain("今日想我幫你做啲咩？");
+    expect(output).toContain("send as example");
+    expect(output).toContain("nothing was sent");
+
+    const old = { ...manifest, locales: { en: { starterPrompts: ["Old choice"] } } };
+    writeFileSync(join(dir, MANIFEST_FILENAME), JSON.stringify(old));
+    expect(validateCommand({ dir }).valid).toBe(true);
+    output = "";
+    expect(await runCli(["preview", "welcome", "--dir", dir, "--json"], { io })).toBe(
+      EXIT_CODES.OK,
+    );
+    expect(JSON.parse(output).actions[0].prompt).toBe("Old choice");
+  });
+
+  it("rejects malformed localized welcome actions and trims before detecting duplicate labels", () => {
+    const dir = makeTempDir();
+    const manifest = initCommand({ slug: "welcome-validation", targetDir: dir }).manifest;
+    const valid = { label: " A ", prompt: " Hello ", icon: "message", action: "draft" };
+    const parse = (starterActions: unknown, welcomeHint: unknown = " hint ") =>
+      specialistManifestSchema.safeParse({
+        ...manifest,
+        locales: { en: { starterActions, welcomeHint } },
+      });
+    const result = parse([valid]);
+    expect(result.success && result.data.locales?.en?.starterActions?.[0]).toEqual({
+      label: "A",
+      prompt: "Hello",
+      icon: "message",
+      action: "draft",
+    });
+    for (const actions of [
+      [],
+      Array(5).fill(valid),
+      [valid, { ...valid, label: "A" }],
+      [{ ...valid, label: " " }],
+      [{ ...valid, label: "x".repeat(61) }],
+      [{ ...valid, prompt: "x".repeat(301) }],
+      [{ ...valid, icon: "bogus" }],
+      [{ ...valid, action: "bogus" }],
+      [{ ...valid, extra: true }],
+    ])
+      expect(parse(actions).success).toBe(false);
+    expect(parse([valid], "x".repeat(161)).success).toBe(false);
+  });
+
   it("allows a canonical outgoing selection but rejects self, aliases with whitespace and duplicates", () => {
     const dir = makeTempDir();
     initCommand({ slug: "team-writer", targetDir: dir });
@@ -1250,7 +1344,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (
         url.endsWith(
-          "/v2/partners/specialists/saketreasure-kikisakeshi/bundle?includeCapabilities=1",
+          "/v2/partners/specialists/saketreasure-kikisakeshi/bundle?includeCapabilities=1&welcome=1",
         )
       ) {
         return new Response(
@@ -1634,7 +1728,11 @@ describe("partner-cli commands & end-to-end workflows", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.endsWith("/v2/partners/specialists/action-cards-bot/bundle?includeCapabilities=1")) {
+      if (
+        url.endsWith(
+          "/v2/partners/specialists/action-cards-bot/bundle?includeCapabilities=1&welcome=1",
+        )
+      ) {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -1738,7 +1836,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fetchImpl: mockFetch,
     });
     expect(seenUrls).toContain(
-      "https://api.example.test/v2/partners/specialists/action-cards-bot/bundle?includeCapabilities=1",
+      "https://api.example.test/v2/partners/specialists/action-cards-bot/bundle?includeCapabilities=1&welcome=1",
     );
     expect(pulled.manifest.capabilities).toEqual({
       memory: false,
@@ -4508,7 +4606,11 @@ describe("previewCommand and CLI preview subcommands", () => {
 
     const mockFetch: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/v2/partners/specialists/roundtrip-pro/bundle?includeCapabilities=1")) {
+      if (
+        url.endsWith(
+          "/v2/partners/specialists/roundtrip-pro/bundle?includeCapabilities=1&welcome=1",
+        )
+      ) {
         return new Response(
           JSON.stringify({
             ok: true,

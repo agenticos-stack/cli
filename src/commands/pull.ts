@@ -153,7 +153,7 @@ export async function pullCommand(options: PullCommandOptions): Promise<PullComm
   const fetchFn = options.fetchImpl ?? fetch;
 
   const response = await fetchFn(
-    `${apiUrl}/v2/partners/specialists/${encodeURIComponent(slug)}/bundle?includeCapabilities=1`,
+    `${apiUrl}/v2/partners/specialists/${encodeURIComponent(slug)}/bundle?includeCapabilities=1&welcome=1`,
     {
       method: "GET",
       headers: {
