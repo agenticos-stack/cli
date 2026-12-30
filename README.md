@@ -175,8 +175,12 @@ codex --enable mcp_2026_07_28
 The flag applies only to this session. Review the proposed inputs and choose
 `approve` to let Codex continue the same request, or `deny` to stop it.
 `codex exec` cancels interactive forms. If the flag is unavailable, start
-Codex normally and use the browser review link. Reviews over 4,000 characters
-of formatted input also use the browser, even with the flag enabled.
+Codex normally and use the browser review link. For a creation with more than
+4,000 characters of formatted input, including long instructions or reference
+documents, the in-chat form shows a short summary and a signed-in link to the
+complete private details. Review those details, then return to chat to decide;
+the details page has no decision buttons. Other oversized reviews use the
+browser fallback.
 
 ### Test and refine a private draft
 
@@ -207,7 +211,9 @@ charge requires a fresh key. Calls without a key are not idempotent.
 
 1. Ask your assistant to turn an approved conversation into instructions, Markdown
    skills and reference documents, English and zh-HK summaries, and regression cases.
-   Review `create_specialist_draft`. It does not create a preview link or publish.
+   Submit `create_specialist_draft` once with the complete input: it is sent in
+   the request body, not placed in the review URL. The server retains the
+   proposal for review. It does not create a preview link or publish.
 2. Use `list_my_specialists` and `get_specialist_draft` to find your draft and its
    `revision`. `validate_specialist` checks the configuration. `call_specialist` with
    `role_id` and `draft: true` also needs `specialists.run`; use `get_run_status`
@@ -248,10 +254,26 @@ Reconnecting creates a different authorization and cancels the old review.
 Without renewal, the limit is 15 minutes or the remaining OAuth token lifetime,
 whichever is shorter. API keys have a 15-minute review window.
 
-A browser approval alone does not execute the request. After approving while
-signed in, return to the same client and retry the same tool with unchanged
-arguments plus `approval_id` **within 15 minutes and before the original
-deadline**. Studio shows the remaining retry time. A decision works only once.
+For a new `create_specialist_draft` proposal, approval in chat saves the private
+draft and returns it. If the client has no form support, the response includes
+`pending_approval`, an opaque `approval_id`, `review_url` and `expires_at`.
+Open the link while signed in; browser approval saves the draft immediately,
+without an MCP retry. Denial does not save it. The browser submits the decision
+once as a POST; the URL does not contain the proposal text.
+
+To recover the outcome without rebuilding or resubmitting the proposal, call
+`get_specialist_draft_creation` with only `{ approval_id }` on the same authorized
+connection. It reports `pending_approval`, `saved`, or `denied`; when saved,
+use its slug with `get_specialist_draft({ slug })` for the current draft. An
+explicit create retry with the same ID and identical inputs returns the existing
+draft if still available; changed inputs are rejected, so start a new proposal.
+
+Older servers or clients may use the legacy approval flow. Follow the returned
+next instructions: where a retry is required, retry the same tool on the same
+connection with unchanged arguments plus `approval_id` within 15 minutes and
+before the original deadline. Studio shows the remaining retry time. Edits,
+training, live evaluations and other non-create approvals retain that flow;
+browser approval alone does not execute them.
 
 If a review expires or the connection changes, check whether the action ran.
 If not, ask for a new review without the old `approval_id`, `requestState` or
