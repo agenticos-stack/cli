@@ -27,6 +27,7 @@ const EXTERNAL_URL_RE = /^(?:https?:)?\/\/[a-z0-9]/i;
 const CSS_EXTERNAL_IMPORT_RE =
   /@import\s+(?:url\(\s*(?:"\s*(?:https?:)?\/\/[^"]*"|'\s*(?:https?:)?\/\/[^']*'|(?:\s*)(?:https?:)?\/\/[^)\s]+)\s*\)|"\s*(?:https?:)?\/\/[^"]*"|'\s*(?:https?:)?\/\/[^']*')/i;
 const LEGACY_PALETTE_RE = /(?:#f8f8f5|#f6f6f3|#faf8f5|#f7f6f3)(?![0-9a-f])/gi;
+const EXTERNAL_FONT_FACE_RE = /@font-face\s*\{[^}]*\burl\(\s*['"]?\s*(?:https?:)?\/\/[^}]*\}/i;
 const RAW_POSTMESSAGE_RE = /(?:\bwindow\s*\.\s*)?\bparent\s*\.\s*postMessage\s*\(/;
 const AGENTICOS_MSG_RE = /agenticos:/i;
 const INNER_HTML_ASSIGN_RE = /\.innerHTML\s*(?:\+?=)/;
@@ -282,6 +283,38 @@ function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
+/** Advisory checks also used for separately bundled Mini-App stylesheets. */
+export function validateSandboxCssAdvisories(
+  css: string,
+  fileLabel?: string,
+  includeExternalImports = false,
+): SandboxHtmlDiagnostic[] {
+  const cleanCss = stripCssComments(css);
+  const prefix = fileLabel ? `${fileLabel}: ` : "";
+  const warnings: SandboxHtmlDiagnostic[] = [];
+  const colors = [
+    ...new Set((cleanCss.match(LEGACY_PALETTE_RE) ?? []).map((hex) => hex.toLowerCase())),
+  ];
+  if (colors.length) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_legacy_palette",
+      message: `${prefix}Legacy palette color (${colors.join(", ")}) detected. Migrate to /canvas-tokens.css variables (--color-paper, --color-panel, --color-ink, --color-line, --color-act) instead.`,
+    });
+  }
+  if (
+    EXTERNAL_FONT_FACE_RE.test(cleanCss) ||
+    (includeExternalImports && CSS_EXTERNAL_IMPORT_RE.test(cleanCss))
+  ) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_external_font",
+      message: `${prefix}External stylesheet or font dependency detected; sandbox CSP may block it. Use system fonts or bundle permitted local font assets instead.`,
+    });
+  }
+  return warnings;
+}
+
 export function validateSandboxHtml(
   html: string,
   kind: SandboxHtmlKind,
@@ -460,18 +493,11 @@ export function validateSandboxHtml(
     });
   }
 
-  // 7. Warning: legacy orphan warm-stone palettes instead of Option A /canvas-tokens.css.
-  const styleAndMarkup = `${markup}\n${cssSurface}\n${jsSurface}`;
-  const legacyMatches = Array.from(
-    new Set((styleAndMarkup.match(LEGACY_PALETTE_RE) ?? []).map((hex) => hex.toLowerCase())),
-  );
-  if (legacyMatches.length > 0) {
-    warnings.push({
-      level: "warning",
-      code: "sandbox_legacy_palette",
-      message: `${prefix}Legacy palette color (${legacyMatches.join(", ")}) detected. Use Option A /canvas-tokens.css variables (--color-paper, --color-panel, --color-ink, --color-line, --color-act) instead.`,
-    });
-  }
+  // Inspect styles and inline style attributes, without treating script contents as CSS.
+  const inlineStyles = [...markup.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
+    .map((match) => match[1] ?? match[2] ?? "")
+    .join("\n");
+  warnings.push(...validateSandboxCssAdvisories(`${cssSurface}\n${inlineStyles}`, fileLabel));
 
   return { errors, warnings };
 }
