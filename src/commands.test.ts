@@ -41,6 +41,7 @@ import { bundlePartnerFunction } from "./function-bundler.js";
 import { MANIFEST_FILENAME, specialistManifestSchema } from "./manifest.js";
 import { generateLocalSpecialistReply, loadSpecialistBundle } from "./specialist-runtime.js";
 import { computeStorageSha256 } from "./storage.js";
+import { validateSandboxHtml } from "./sandbox-html-validator.js";
 import { buildDevConsoleHtml } from "./commands/dev-console.js";
 import { startDevServer } from "./commands/dev.js";
 
@@ -60,6 +61,162 @@ afterEach(() => {
 });
 
 describe("partner-cli commands & end-to-end workflows", () => {
+  it("advises on visual and locale quality without blocking legacy releases or dry runs", async () => {
+    const dir = makeTempDir();
+    const manifest = initCommand({
+      slug: "quality-advice",
+      targetDir: dir,
+      template: "mini-app",
+    }).manifest;
+    writeFileSync(
+      join(dir, "app", "quality.css"),
+      '/* #f6f6f3 */ body { background: #FAF8F5 } @import url("https://fonts.example/css");',
+    );
+    writeFileSync(
+      join(dir, "avatar.jpg"),
+      Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 7, 8, 0, 64, 0, 64, 0xff, 0xd9]),
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        ...manifest,
+        avatar: "avatar.jpg",
+        miniApp: { ...manifest.miniApp, assets: ["app/quality.css"] },
+        starterPrompts: ["Same prompt"],
+        locales: {
+          en: { starterPrompts: ["Same prompt"] },
+          zhHk: { starterPrompts: ["Same prompt"] },
+        },
+      }),
+    );
+    const result = validateCommand({ dir });
+    expect(result.valid).toBe(true);
+    expect(result.warnings.filter((warning) => warning.includes("avatar.jpg"))).toEqual([
+      expect.stringContaining("JPEG, 64x64px"),
+    ]);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("app/quality.css: Legacy palette"),
+        expect.stringContaining("app/quality.css: External stylesheet or font"),
+        expect.stringContaining("Legacy starterPrompts remain supported"),
+        expect.stringContaining("same starter prompt collection"),
+      ]),
+    );
+    const dryRun = await publishCommand({ dir, dryRun: true });
+    expect(dryRun.warnings).toEqual(expect.arrayContaining(result.warnings));
+  });
+
+  it("distinguishes style advice from blocked external imports and ignores non-style colors", () => {
+    for (const kind of ["template", "mini-app"] as const) {
+      const result = validateSandboxHtml(
+        `<style>/* #f6f6f3 */ body { color: #f8f8f5 } @font-face { font-family: remote; src: url(https://fonts.example/a.woff2) }</style>`,
+        kind,
+        "view.html",
+      );
+      expect(result.errors).toHaveLength(0);
+      expect(result.warnings.map((warning) => warning.code)).toEqual([
+        "sandbox_legacy_palette",
+        "sandbox_external_font",
+      ]);
+      expect(result.warnings[0]?.message).not.toContain("#f6f6f3");
+      const blocked = validateSandboxHtml(
+        `<style>@import url("https://fonts.example/css");</style>`,
+        kind,
+      );
+      expect(blocked.errors.map((error) => error.code)).toContain("sandbox_external_cdn");
+      expect(blocked.warnings.map((warning) => warning.code)).not.toContain(
+        "sandbox_external_font",
+      );
+      expect(
+        validateSandboxHtml(`<script>const color = "#f8f8f5";</script>`, kind).warnings,
+      ).toHaveLength(0);
+      expect(
+        validateSandboxHtml(`<div style="background:#f7f6f3"></div>`, kind).warnings[0]?.code,
+      ).toBe("sandbox_legacy_palette");
+    }
+  });
+
+  it("compares effective localized actions and defaults without flagging translated choices", () => {
+    const dir = makeTempDir();
+    const manifest = initCommand({ slug: "localized-quality", targetDir: dir }).manifest;
+    const action = { label: "Choice", prompt: "Default", icon: "plus", action: "send" };
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        ...manifest,
+        starterPrompts: ["Default"],
+        locales: {
+          en: { starterActions: [{ ...action, prompt: "Different" }], welcomeHint: "Hint" },
+          zhHk: { starterActions: [action], welcomeHint: "Hint" },
+        },
+      }),
+    );
+    const result = validateCommand({ dir });
+    expect(result.valid).toBe(true);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("same starter prompt collection"),
+        expect.stringContaining("locales.zhHk.welcomeHint"),
+      ]),
+    );
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        ...manifest,
+        locales: {
+          en: { starterActions: [{ ...action, prompt: "Hello" }] },
+          zhHk: { starterActions: [{ ...action, prompt: "你好" }] },
+        },
+      }),
+    );
+    expect(
+      validateCommand({ dir }).warnings.some((warning) =>
+        warning.includes("same starter prompt collection"),
+      ),
+    ).toBe(false);
+  });
+
+  it("advises on undersized PNG avatars but not square 512px PNG avatars", () => {
+    const dir = makeTempDir();
+    const manifest = initCommand({ slug: "avatar-quality", targetDir: dir }).manifest;
+    const png = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+    png.write("IHDR", 12);
+    png.writeUInt32BE(128, 16);
+    png.writeUInt32BE(128, 20);
+    writeFileSync(join(dir, "avatar.png"), png);
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({ ...manifest, avatar: "avatar.png" }),
+    );
+    expect(validateCommand({ dir }).warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("128x128px")]),
+    );
+    png.writeUInt32BE(512, 16);
+    png.writeUInt32BE(512, 20);
+    writeFileSync(join(dir, "avatar.png"), png);
+    expect(
+      validateCommand({ dir }).warnings.some((warning) => warning.includes("avatar.png")),
+    ).toBe(false);
+  });
+
+  it("keeps optional locale and avatar fields valid and recommends a local avatar", () => {
+    const dir = makeTempDir();
+    const manifest = initCommand({ slug: "optional-quality", targetDir: dir }).manifest;
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({ ...manifest, locales: undefined }),
+    );
+    const result = validateCommand({ dir });
+    expect(result.valid).toBe(true);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("No local avatar")]),
+    );
+    expect(
+      result.warnings.some((warning) => warning.includes("same starter prompt collection")),
+    ).toBe(false);
+  });
+
   it("round-trips localized welcome actions through validate, dry-run, pull and preview", async () => {
     const dir = makeTempDir();
     const init = initCommand({ slug: "welcome-helper", targetDir: dir });
@@ -4036,7 +4193,7 @@ describe("previewCommand and CLI preview subcommands", () => {
 
     const validated = validateCommand({ dir });
     expect(validated.valid).toBe(true);
-    expect(validated.warnings).toHaveLength(3);
+    expect(validated.warnings).toContainEqual(expect.stringContaining("No local avatar"));
     expect(validated.warnings.some((w) => w.includes(">200"))).toBe(true);
     expect(validated.warnings.some((w) => w.includes("api.example.com"))).toBe(true);
     expect(validated.warnings.some((w) => w.includes("Tier 2 bundled functions[]"))).toBe(true);
@@ -6292,7 +6449,7 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(canvasHtml).not.toMatch(/#f8f8f5|#f6f6f3|#faf8f5|#f7f6f3/i);
     const canvasVal = validateCommand({ dir: join(root, "spec-canvas-report") });
     expect(canvasVal.valid).toBe(true);
-    expect(canvasVal.warnings).toEqual([]);
+    expect(canvasVal.warnings).toEqual([expect.stringContaining("No local avatar")]);
 
     const miniHtml = readFileSync(join(root, "spec-mini-app/app/index.html"), "utf8");
     expect(miniHtml).toContain("var(--color-paper, #fafafa)");
@@ -6310,7 +6467,7 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(miniHtml).toContain("@media (max-width: 400px)");
     const miniVal = validateCommand({ dir: join(root, "spec-mini-app") });
     expect(miniVal.valid).toBe(true);
-    expect(miniVal.warnings).toEqual([]);
+    expect(miniVal.warnings).toEqual([expect.stringContaining("No local avatar")]);
   });
 
   it("enforces sandbox HTML errors/warnings, tool tier warnings, and raster avatar dimension warnings in validate", () => {
@@ -6492,9 +6649,10 @@ describe("previewCommand and CLI preview subcommands", () => {
         "app/index.html",
       ]),
     );
-    // Only the standard informational appStorage warning should appear (zero sandbox HTML or tool warnings).
-    expect(val.warnings).toHaveLength(1);
-    expect(val.warnings[0]).toContain("appStorage enabled");
+    expect(val.warnings).toEqual([
+      expect.stringContaining("appStorage enabled"),
+      expect.stringContaining("No local avatar"),
+    ]);
 
     const appHtml = readFileSync(join(dir, "app/index.html"), "utf8");
     expect(appHtml).toContain("var(--color-paper, #fafafa)");

@@ -18,7 +18,7 @@ import {
 import { validateMcpFunctionSchema } from "../mcp-schema.js";
 import { bundlePartnerFunction } from "../function-bundler.js";
 import { validateReleaseNotesContent } from "../release-notes.js";
-import { validateSandboxHtml } from "../sandbox-html-validator.js";
+import { validateSandboxCssAdvisories, validateSandboxHtml } from "../sandbox-html-validator.js";
 import { scanFilesForSecurityIssues, type SecurityFinding } from "../security.js";
 import { APP_STORAGE_LIMITS, resolveSpecialistStorage } from "../storage.js";
 import { resolveCompiledFunctionEntry } from "../ts-function.js";
@@ -543,6 +543,37 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
 
   validateDeclaredToolEndpoints(loaded.manifest, errors);
 
+  const { locales, starterPrompts } = loaded.manifest;
+  if (starterPrompts || locales?.en?.starterPrompts || locales?.zhHk?.starterPrompts) {
+    warnings.push(
+      "Legacy starterPrompts remain supported. For richer choices, migrate each locale to starterActions (label, prompt, icon and action); actions take precedence over prompts in that locale.",
+    );
+  }
+  const en = locales?.en;
+  const zh = locales?.zhHk;
+  const enPrompts = en?.starterActions?.map((action) => action.prompt) ?? en?.starterPrompts;
+  const zhPrompts = zh?.starterActions?.map((action) => action.prompt) ?? zh?.starterPrompts;
+  if (
+    zhPrompts?.length &&
+    [enPrompts, starterPrompts].some(
+      (prompts) =>
+        prompts?.length === zhPrompts.length &&
+        prompts.every((prompt) => zhPrompts.includes(prompt)) &&
+        zhPrompts.every((prompt) => prompts.includes(prompt)),
+    )
+  ) {
+    warnings.push(
+      "locales.zhHk uses the same starter prompt collection as the English/default prompts. Translate and adapt the Chinese choices for zh-HK.",
+    );
+  }
+  for (const field of ["welcomeMessage", "welcomeHint", "summary"] as const) {
+    if (en?.[field] && zh?.[field] === en[field]) {
+      warnings.push(
+        `locales.zhHk.${field} matches locales.en.${field}. Translate and adapt it for zh-HK.`,
+      );
+    }
+  }
+
   if (loaded.manifest.releaseNotes) {
     const releaseNotesCheck = validateReleaseNotesContent(
       loaded.manifest.releaseNotes,
@@ -868,10 +899,13 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
         totalAssetBytes += assetBytes.byteLength;
         filesChecked.push(assetPath);
         if (verified.isText) {
-          filesToScan.push({
-            file: assetPath,
-            content: Buffer.from(assetBytes).toString("utf8"),
-          });
+          const content = Buffer.from(assetBytes).toString("utf8");
+          filesToScan.push({ file: assetPath, content });
+          if (verified.ext === "css") {
+            warnings.push(
+              ...validateSandboxCssAdvisories(content, assetPath, true).map((diag) => diag.message),
+            );
+          }
         }
       } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
@@ -909,28 +943,37 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
   if (loaded.manifest.avatar) {
     try {
       const avatarBytes = readContainedBinaryFile(loaded.rootDir, loaded.manifest.avatar, "avatar");
+      const raster = detectRasterAvatar(avatarBytes);
       if (avatarBytes.byteLength === 0 || avatarBytes.byteLength > SPECIALIST_AVATAR_MAX_BYTES) {
         errors.push(
           `Avatar "${loaded.manifest.avatar}" must be between 1 byte and ${SPECIALIST_AVATAR_MAX_BYTES} bytes.`,
         );
-      } else if (!detectRasterAvatar(avatarBytes)) {
+      } else if (!raster) {
         errors.push(
           `Avatar "${loaded.manifest.avatar}" must be a valid PNG, JPEG, or WebP image (SVG is rejected).`,
         );
       } else {
         const dims = parseRasterImageDimensions(avatarBytes);
-        if (dims) {
-          if (dims.width !== dims.height || dims.width < 256 || dims.height < 256) {
-            warnings.push(
-              `Avatar "${loaded.manifest.avatar}" is ${dims.width}x${dims.height}px. Use a square raster image of at least 256x256px (512x512px PNG/WebP recommended) safe for 26/36/96px circular crops.`,
-            );
-          }
+        const jpeg = raster.ext === "jpg";
+        const undersized =
+          dims && (dims.width !== dims.height || dims.width < 256 || dims.height < 256);
+        if (jpeg || undersized) {
+          const details = [jpeg ? "JPEG" : "", undersized ? `${dims.width}x${dims.height}px` : ""]
+            .filter(Boolean)
+            .join(", ");
+          warnings.push(
+            `Avatar "${loaded.manifest.avatar}" is ${details}. Use a square raster image of at least 256x256px (512x512px PNG/WebP recommended) safe for 26/36/96px circular crops.`,
+          );
         }
         filesChecked.push(loaded.manifest.avatar);
       }
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
+  } else {
+    warnings.push(
+      "No local avatar is declared. Consider adding a square 512x512px PNG/WebP avatar; an existing published avatar may already be present.",
+    );
   }
 
   const evalsContent = tryReadContainedFile(

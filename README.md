@@ -128,6 +128,24 @@ valid; when actions are present, their prompts take precedence. For new content
 use `starterActions` instead of duplicating `starterPrompts` in that locale.
 Previewing a legacy locale shows its string prompts as send choices.
 
+### Quality advice before release
+
+`validate` and `publish --dry-run` report the same quality warnings without
+blocking a release: legacy warm-stone colors in template and Mini-App styles
+(including companion CSS), remote font dependencies, identical zh-HK and
+English/default prompt collections or welcome text, and missing, small,
+non-square or JPEG avatars. Use `/canvas-tokens.css` variables, system or
+bundled local fonts, translated zh-HK copy, and a square 512×512 PNG or WebP
+avatar. A missing local avatar warning does not mean a previously published
+avatar has been removed. Avatar dimensions are checked when readable.
+
+Existing `starterPrompts` remain supported and optional; migrate to localized
+`starterActions` only when richer labels, icons or behaviors are useful.
+Actions take precedence over prompts in the same locale. Warnings are advice,
+not errors: external `<link>`, script and CSS `@import` URLs in sandbox HTML
+remain validation errors under the zero-CDN policy; malformed files and
+unsupported avatar formats also remain errors.
+
 ## Author a private specialist from an MCP client
 
 Add `https://mcp.agenticos.hk/author` as a Streamable HTTP server in your MCP
