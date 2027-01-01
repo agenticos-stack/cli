@@ -86,6 +86,19 @@ const REF_CHAT_SURFACES_MD = `# Chat Surfaces, Chrome Freeze & Sandbox Bridge
 - Only the Canvas header shows the saved version. Omit version badges on single captions or reports. In a collection, independent revisions belong beside each item. Verify the content after editing and reopening from Recent work.
 - Choose the smallest surface: plain conversation -> \`render_surface\` -> \`publish_canvas\` deliverable -> bundled \`miniApp\` workspace.
 
+## Mini-App layout and navigation
+
+Choose the layout by the work, not the specialist name. Chat owns the title, Reload, desktop Expand, Close and the switch to an actual Canvas. Do not repeat that toolbar. Start with the current project or task, not a second app title.
+
+- **Visual editor** (packaging): keep the object in view. Place appearance controls beside it when wide, below it or in a controls sheet when narrow. Preserve edits on resize.
+- **Single task** (invoice): keep fields, line items and the live total in one flow. Stack controls on phones. A printable preview is a result, not another form tab.
+- **Tool picker** (QR codes): use one row of named peer modes. If labels do not fit, show a labeled picker with the current mode. Keep each mode’s values when switching.
+- **Records** (deposits): pair the searchable list with a detail view. On narrow panels show one view at a time. Back restores the filter, selected row, scroll position and focus. Distinguish loading, empty, unavailable and failed reads.
+
+Lead with one primary action per state. Keep object controls near the object, steps for ordered work and occasional commands in a labeled More menu. Escape dismisses the innermost menu first and returns focus. Keep costs, review and confirmation visible. A local download or a Chat draft is not a saved Canvas. Show a saved result only after the host confirms one.
+
+Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and written zh-HK. Use the shared \`--field-text\` size (16px below 768px, 13px otherwise), 44px touch targets and local scrolling for wide tables. Check keyboard operation, edits across mode changes, close/reopen and export. Test Reload separately: it restarts the frame.
+
 ## Zero-CDN Sandbox CSP
 - External \`<script src="https://...">\`, \`<link href="https://...">\`, and CSS \`@import\` from CDNs (\`cdn.tailwindcss.com\`, \`unpkg.com\`, \`cdn.jsdelivr.net\`) are blocked.
 - \`localStorage\`, \`sessionStorage\`, \`document.cookie\`, \`window.open()\`, \`fetch()\`, \`XMLHttpRequest\`, \`WebSocket\`, and \`EventSource\` are blocked by opaque sandbox + \`connect-src 'none'\`.
@@ -99,7 +112,7 @@ const REF_CHAT_SURFACES_MD = `# Chat Surfaces, Chrome Freeze & Sandbox Bridge
 - \`db.schema/query/aggregate/get/create/update/delete/batch/snapshot/reset\`: per-user SQLite (\`capabilities.appStorage: true\`); columns live on \`record.values\` (NOT \`record.data\`); escaped \`LIKE\` patterns capped at 48 UTF-8 bytes; fails closed (\`403\`) in guest/widget/preview sessions — always fall back gracefully to \`storage\` or local state
 - \`assets\` & \`fetchAsset(name)\`: R2 static/WASM companion assets
 - \`callFunction(name, args)\`: zero-LLM call to this specialist's own bundled \`functions[]\`
-- \`sendAction("composer.draft", { text })\` or \`sendAction(action, payload, label)\`
+- \`sendAction("composer.draft", { text, mode: "prefill" })\` or \`sendAction(action, payload, label)\`
 - \`onHostMessage(handler)\`, \`copyText(text)\`, \`reportResult(summary)\`, \`renderMedia(input)\` (private pilot)
 `;
 
@@ -390,7 +403,7 @@ export function getDevMcpPrompt(
               "Cover:",
               "1. Tier 1 built-in capabilities (`capabilities.*`, `capabilities.connectors[]`) vs Tier 2 bundled `functions[]` / `miniApp` / `templates[]` vs Tier 3 external `tools[]` (zero platform custom tools).",
               "2. Smallest Chat surface required (respecting Chat Portal Chrome Freeze — no duplicate titlebar, composer, history, or fake approval dialogs).",
-              "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), zero-CDN CSP, `window.agenticosCanvas` bridge usage, and `360px` narrow-panel responsiveness.",
+              "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), zero-CDN CSP, `window.agenticosCanvas` bridge usage, and a layout chosen by task: visual editor, single task, tool picker or records. Describe navigation and the primary action on narrow and wide panels.",
               "4. Concrete eval cases and verification steps (`agenticos validate`, `agenticos fn test`, `agenticos dev`, `agenticos eval --live`).",
             ].join("\n"),
           },
@@ -427,6 +440,7 @@ export function getDevMcpPrompt(
               "2. Zero-CDN sandbox compliance in HTML templates & Mini-App (no external CDNs, `localStorage`, `sessionStorage`, `window.open`, `fetch`, or raw `parent.postMessage`).",
               "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), EN/`zh-HK` locale handling, and `360px` narrow-panel responsiveness.",
               "4. Chat Portal Chrome Freeze compliance (no duplicate host chrome or fake approvals) and `512x512` square raster avatar.",
+              "5. Exercise Mini-App desktop/narrow layouts, mode drafts, Back, Escape, focus restoration and close/reopen. Check that labels distinguish drafts and exports from saved records or Canvas results.",
             ].join("\n"),
           },
         },
