@@ -61,6 +61,63 @@ afterEach(() => {
 });
 
 describe("partner-cli commands & end-to-end workflows", () => {
+  it("shares module errors and mobile and voice advice with publish dry-run", async () => {
+    const dir = makeTempDir();
+    const manifest = initCommand({
+      slug: "author-validation",
+      targetDir: dir,
+      template: "mini-app",
+    }).manifest;
+    const entry = join(dir, manifest.miniApp!.entry);
+    const original = readFileSync(entry, "utf8");
+    writeFileSync(
+      entry,
+      `${original}<script type="importmap">{"imports":{"pkg":"https://unpkg.com/pkg"}}</script>`,
+    );
+    expect(validateCommand({ dir }).errors).toEqual(
+      expect.arrayContaining([expect.stringContaining("External CDN dependency")]),
+    );
+    await expect(publishCommand({ dir, dryRun: true })).rejects.toThrow(/External CDN dependency/);
+
+    writeFileSync(entry, `${original}<style>.page { width: 210mm }</style>`);
+    writeFileSync(join(dir, manifest.promptFile), "Start native audio capture with consent.");
+    const result = validateCommand({ dir });
+    expect(result.valid).toBe(true);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("fixed wide layout"),
+        expect.stringContaining("capabilities.audioCapture is not enabled"),
+      ]),
+    );
+    const dry = await publishCommand({ dir, dryRun: true });
+    expect(dry.warnings).toEqual(expect.arrayContaining(result.warnings));
+
+    writeFileSync(
+      join(dir, MANIFEST_FILENAME),
+      JSON.stringify({
+        ...manifest,
+        capabilities: { ...manifest.capabilities, audioCapture: true },
+      }),
+    );
+    writeFileSync(join(dir, manifest.promptFile), "Help with meeting notes.");
+    expect(validateCommand({ dir }).warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("do not explain the capture mode")]),
+    );
+    writeFileSync(join(dir, manifest.promptFile), "Use uploaded audio or a pasted transcript.");
+    expect(validateCommand({ dir }).warnings.join("\n")).toContain("voice_note");
+    for (const mode of ["meeting", "voice_note"]) {
+      writeFileSync(
+        join(dir, manifest.promptFile),
+        `render_surface({kind: 'meeting_capture', mode: '${mode}'})`,
+      );
+      expect(validateCommand({ dir }).warnings.join("\n")).not.toContain("capture mode");
+    }
+    writeFileSync(join(dir, MANIFEST_FILENAME), JSON.stringify(manifest));
+    expect(validateCommand({ dir }).warnings.join("\n")).toContain("audioCapture is not enabled");
+    writeFileSync(join(dir, manifest.promptFile), "Summarise the pasted meeting transcript.");
+    expect(validateCommand({ dir }).warnings.join("\n")).not.toContain("audioCapture");
+  });
+
   it("allows quoted API diagnostics but rejects executable network calls alongside them", () => {
     const diagnostics = String.raw`const rule = { pattern: /\bfetch\s*\(/, reason: "fetch() is blocked by connect-src 'none'" };
       const help = 'Don\'t use new WebSocket or new XMLHttpRequest here.';`;

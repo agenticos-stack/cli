@@ -667,10 +667,13 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
     bundleTextFiles.push({ file: loaded.manifest.promptFile, content: promptContent });
   }
 
+  const voiceGuidance: string[] = promptContent === null ? [] : [promptContent];
+
   for (const skillEntry of loaded.manifest.skills) {
     const skillPath = skillEntryPath(skillEntry);
     const skillContent = tryReadContainedFile(loaded.rootDir, skillPath, "skill", errors);
     if (skillContent !== null) {
+      voiceGuidance.push(skillContent);
       if (
         (skillPath.split("/").pop() ?? "").replace(/\.md$/i, "") ===
           loaded.manifest.imageReview?.requiredSkill &&
@@ -684,6 +687,26 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
       filesToScan.push({ file: skillPath, content: skillContent });
       bundleTextFiles.push({ file: skillPath, content: skillContent });
     }
+  }
+
+  const voiceText = voiceGuidance.join("\n");
+  const requestsNativeCapture =
+    /\bmeeting_capture\b/i.test(voiceText) ||
+    /\b(?:start|begin|use|enable|open|launch|activate)\b[^.\n]{0,60}\b(?:(?:native\s+)?(?:audio|voice)\s+(?:capture|recording|recorder)|microphone|mic)\b|\b(?:record|capture)\b[^.\n]{0,40}\b(?:audio|voice)\b|開始[^。\n]{0,20}(?:錄音|語音收音)/i.test(
+      voiceText,
+    );
+  const explainsCaptureMode =
+    /\bvoice_note\b|\bmode\b[`"']?\s*[:=]\s*[`"']?(?:meeting|interview|call|custom)\b/i.test(
+      voiceText,
+    );
+  if (requestsNativeCapture && loaded.manifest.capabilities?.audioCapture !== true) {
+    warnings.push(
+      "Prompt or skill guidance appears to request native audio capture, but capabilities.audioCapture is not enabled. Enable it if native capture is intended, or clarify that users should upload audio or paste a transcript.",
+    );
+  } else if (loaded.manifest.capabilities?.audioCapture === true && !explainsCaptureMode) {
+    warnings.push(
+      "capabilities.audioCapture is enabled, but prompt and skill guidance do not explain the capture mode. Specify meeting_capture with mode: 'voice_note' for general input or mode: 'meeting' for meetings. Disable audioCapture if you only accept transcripts.",
+    );
   }
 
   if (!loaded.manifest.memory.bundle && loaded.manifest.knowledge?.length) {
