@@ -141,10 +141,24 @@ avatar has been removed. Avatar dimensions are checked when readable.
 
 Existing `starterPrompts` remain supported and optional; migrate to localized
 `starterActions` only when richer labels, icons or behaviors are useful.
-Actions take precedence over prompts in the same locale. Warnings are advice,
-not errors: external `<link>`, script and CSS `@import` URLs in sandbox HTML
-remain validation errors under the zero-CDN policy; malformed files and
-unsupported avatar formats also remain errors.
+Actions take precedence over prompts in the same locale.
+
+`validate` and `publish --dry-run` warn about two authoring risks:
+
+- **Mobile layout:** Check at 360 and 390 CSS pixels. Stack multi-column totals,
+  put wide tables in a labelled, focusable scroll region, keep fixed A4 widths
+  in print styles and allow zoom. Static checks cannot measure rendered text.
+- **Voice input:** Enable `capabilities.audioCapture` for native recording and
+  specify the `meeting_capture` mode in the prompt or skill: `mode: "voice_note"`
+  for general audio, `mode: "meeting"` for meetings. Opening the card does not
+  start recording. Pasted transcripts alone do not need this capability.
+
+External `<link>`, script and CSS `@import` URLs in sandbox HTML, and external
+import-map targets or module imports, are validation errors under the zero-CDN
+policy. Bundle dependencies in offline downloads. Shared viewers may use
+`https://chat.agenticos.hk/canvas-runtime/three/0.170.0/` with `build/three.module.js`
+and `examples/jsm/` (OrbitControls, RoomEnvironment and RoundedBoxGeometry).
+Malformed files and unsupported avatar formats remain errors.
 
 ## Author a private specialist from an MCP client
 

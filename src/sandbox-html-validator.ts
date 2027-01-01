@@ -24,6 +24,8 @@ export const SANDBOX_SCHEMA_MAX_BYTES = 8_192;
 export const SANDBOX_SCHEMA_MAX_ITEMS = 256;
 
 const EXTERNAL_URL_RE = /^(?:https?:)?\/\/[a-z0-9]/i;
+const FIRST_PARTY_MODULE_RE =
+  /^https:\/\/chat\.agenticos\.hk\/canvas-runtime\/three\/0\.170\.0\/(?:build\/three\.module\.js(?:[?#].*)?|examples\/jsm\/)/;
 const CSS_EXTERNAL_IMPORT_RE =
   /@import\s+(?:url\(\s*(?:"\s*(?:https?:)?\/\/[^"]*"|'\s*(?:https?:)?\/\/[^']*'|(?:\s*)(?:https?:)?\/\/[^)\s]+)\s*\)|"\s*(?:https?:)?\/\/[^"]*"|'\s*(?:https?:)?\/\/[^']*')/i;
 const LEGACY_PALETTE_RE = /(?:#f8f8f5|#f6f6f3|#faf8f5|#f7f6f3)(?![0-9a-f])/gi;
@@ -291,6 +293,55 @@ function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
+// Ignore print-only rules when assessing the screen layout.
+function screenCss(css: string): string {
+  const printMedia = /@media\s+(?:only\s+)?print\b[^{]*\{/gi;
+  let result = "";
+  let start = 0;
+  for (let match = printMedia.exec(css); match; match = printMedia.exec(css)) {
+    result += css.slice(start, match.index);
+    let depth = 1;
+    let end = printMedia.lastIndex;
+    while (end < css.length && depth > 0) {
+      if (css[end] === "{") depth++;
+      else if (css[end] === "}") depth--;
+      end++;
+    }
+    start = end;
+    printMedia.lastIndex = end;
+  }
+  return result + css.slice(start);
+}
+
+function isExternalModuleTarget(target: string): boolean {
+  const trimmed = target.trim();
+  if (!EXTERNAL_URL_RE.test(trimmed)) return false;
+  try {
+    const url = new URL(trimmed);
+    return !FIRST_PARTY_MODULE_RE.test(url.href) || /%2f|%5c/i.test(url.pathname);
+  } catch {
+    return true;
+  }
+}
+
+function hasExternalImportMapTarget(body: string): boolean {
+  try {
+    const map = JSON.parse(body) as {
+      imports?: Record<string, unknown>;
+      scopes?: Record<string, Record<string, unknown>>;
+    };
+    const targets = [
+      ...Object.values(map.imports ?? {}),
+      ...Object.values(map.scopes ?? {}).flatMap((scope) =>
+        scope && typeof scope === "object" ? Object.values(scope) : [],
+      ),
+    ];
+    return targets.some((target) => typeof target === "string" && isExternalModuleTarget(target));
+  } catch {
+    return false;
+  }
+}
+
 /** Advisory checks also used for separately bundled Mini-App stylesheets. */
 export function validateSandboxCssAdvisories(
   css: string,
@@ -319,6 +370,49 @@ export function validateSandboxCssAdvisories(
       code: "sandbox_external_font",
       message: `${prefix}External stylesheet or font dependency detected; sandbox CSP may block it. Use system fonts or bundle permitted local font assets instead.`,
     });
+  }
+  const screen = screenCss(cleanCss);
+  const wideRule = /([^{}]+)\{([^{}]*)\}/g;
+  const narrowScreen = /@(?:media|container)\b[^{]*(?:max-width|width\s*<)/i.test(screen);
+  for (let match = wideRule.exec(screen); match; match = wideRule.exec(screen)) {
+    const declarations = match[2]!;
+    const wide =
+      /(?:^|;)\s*(?:min-width|width)\s*:\s*(?:(?:[6-9]\d\d|\d{4,})(?:\.\d+)?px|(?:2[01]\d|[3-9]\d\d|\d{4,})(?:\.\d+)?mm|(?:8|9|\d{2,})(?:\.\d+)?in)\b/i.test(
+        declarations,
+      );
+    // Fractional tracks default to min-width:auto. Three unbreakable totals
+    // in a single row can overflow even if the report itself is width:100%.
+    if (
+      !narrowScreen &&
+      /grid-template-columns\s*:\s*repeat\(\s*(?:[3-9]|\d{2,})\s*,\s*1fr\s*\)/i.test(declarations)
+    ) {
+      warnings.push({
+        level: "warning",
+        code: "sandbox_mobile_grid",
+        message: `${prefix}A multi-column grid without a narrow layout can overflow. Stack it on phones or use auto-fit with flexible track widths.`,
+      });
+      break;
+    }
+    if (!wide) continue;
+    const contained = /(?:^|;)\s*max-width\s*:\s*(?:100%|100vw|min\(|calc\()/i.test(declarations);
+    const scrollableTable =
+      /\btable\b/i.test(match[1]!) && /overflow(?:-x)?\s*:\s*(?:auto|scroll)/i.test(screen);
+    const selector = match[1]!.trim();
+    const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const responsiveOverride =
+      selector &&
+      new RegExp(
+        `@media[^{]*(?:max-width|width\\s*<)[^{]*\\{[^}]*${escapedSelector}\\s*\\{[^}]*(?:width|max-width)\\s*:\\s*(?:100%|100vw|auto|min\\()`,
+        "i",
+      ).test(screen);
+    if (!contained && !scrollableTable && !responsiveOverride) {
+      warnings.push({
+        level: "warning",
+        code: "sandbox_mobile_wide_layout",
+        message: `${prefix}A fixed wide layout may overflow on mobile. Use responsive widths (for example max-width: 100%) and reserve fixed A4 dimensions for print.`,
+      });
+      break;
+    }
   }
   return warnings;
 }
@@ -399,6 +493,40 @@ export function validateSandboxHtml(
   for (const script of scripts) {
     if (script.src && EXTERNAL_URL_RE.test(script.src)) {
       externalCdnReasons.push(`<script src="${script.src}">`);
+    }
+    if (script.type?.toLowerCase() === "importmap" && hasExternalImportMapTarget(script.body)) {
+      externalCdnReasons.push("external import map target");
+    }
+    if (script.isJson || !/\b(?:import(?:map)?|export)\b/i.test(script.body)) continue;
+    const code = stripJsComments(script.body);
+    // Offline viewer generators put an entire document in a JS template
+    // literal, escaping the closing script tag so the host parser ignores it.
+    if (/\bimportmap\b/i.test(code)) {
+      const maps = code.matchAll(
+        /<script\b[^>]*\btype\s*=\s*["']?importmap\b[^>]*>([\s\S]*?)<\\\/script\s*>/gi,
+      );
+      for (const map of maps) {
+        if (hasExternalImportMapTarget(map[1]!)) {
+          externalCdnReasons.push("external import map target in generated HTML");
+          break;
+        }
+      }
+    }
+    if (script.type?.toLowerCase() === "module" || /\bimport\s*\(/.test(code)) {
+      const surface = code.replace(
+        /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`/g,
+        (text) => " ".repeat(text.length),
+      );
+      const imports = code.matchAll(
+        /\b(?:import\s*(?:\(\s*|(?:[^;'"`]*?\s+from\s*)?)|export\s+[^;'"`]*?\s+from\s*)["'`]\s*((?:https?:)?\/\/[^"'`]+)["'`]/gi,
+      );
+      if (
+        [...imports].some(
+          (match) => /\S/.test(surface[match.index] ?? "") && isExternalModuleTarget(match[1]!),
+        )
+      ) {
+        externalCdnReasons.push("external module import");
+      }
     }
   }
   const linkTags = markup.match(/<link\b[^>]*>/gi) ?? [];
@@ -506,7 +634,46 @@ export function validateSandboxHtml(
   const inlineStyles = [...markup.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
     .map((match) => match[1] ?? match[2] ?? "")
     .join("\n");
-  warnings.push(...validateSandboxCssAdvisories(`${cssSurface}\n${inlineStyles}`, fileLabel));
+  warnings.push(
+    ...validateSandboxCssAdvisories(`${cssSurface}\n.inline-style {${inlineStyles}}`, fileLabel),
+  );
+
+  const viewportTags = markup.match(/<meta\b[^>]*>/gi) ?? [];
+  if (
+    viewportTags.some((tag) => {
+      if (getHtmlAttr(tag, "name")?.toLowerCase() !== "viewport") return false;
+      const content = getHtmlAttr(tag, "content") ?? "";
+      return (
+        /\buser-scalable\s*=\s*(?:no|0)\b/i.test(content) ||
+        /\bmaximum-scale\s*=\s*(?:0(?:\.\d+)?|1(?:\.0+)?)(?=\s*(?:[,;]|$))/i.test(content)
+      );
+    })
+  ) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_mobile_zoom_lock",
+      message: `${prefix}Viewport settings restrict zoom. Remove user-scalable=no and restrictive maximum-scale so mobile users can zoom.`,
+    });
+  }
+  if (!/<table\b/i.test(markup)) return { errors, warnings };
+  const screenStyles = screenCss(cssSurface);
+  const fixedTable =
+    /\btable\b[^{}]*\{[^}]*(?:min-width|width)\s*:\s*(?:[6-9]\d\d|\d{4,})px\b/i.test(screenStyles);
+  // A fluid table can still force page-wide scrolling from its cell contents.
+  const denseTable =
+    !/@(?:media|container)\b[^{]*\bwidth\b/i.test(screenStyles) &&
+    /white-space\s*:\s*nowrap/i.test(screenStyles + inlineStyles) &&
+    markup.split(/<tr\b/i).some((row) => (row.match(/<t[dh]\b/gi)?.length ?? 0) >= 4);
+  if (
+    (fixedTable || denseTable) &&
+    !/overflow(?:-x)?\s*:\s*(?:auto|scroll)/i.test(screenStyles + inlineStyles)
+  ) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_mobile_table",
+      message: `${prefix}A wide table may overflow on mobile. Put it in a width-constrained container with overflow-x: auto, or use a responsive table layout.`,
+    });
+  }
 
   return { errors, warnings };
 }
