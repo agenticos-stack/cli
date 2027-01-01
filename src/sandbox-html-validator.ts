@@ -118,6 +118,14 @@ function stripJsComments(code: string): string {
   return out;
 }
 
+// Network diagnostics concern executable calls, not quoted help text. Leave template
+// literals intact: ${...} can contain executable code. Keep strings on the original
+// surface for checks that use literal values (e.g. the agenticos: message prefix).
+function networkSurface(code: string): string {
+  if (!/fetch|XMLHttpRequest|WebSocket|EventSource/.test(code)) return code;
+  return code.replace(/"(?:[^"\\\r\n]|\\[\s\S])*"|'(?:[^'\\\r\n]|\\[\s\S])*'/g, " ");
+}
+
 function stripCssComments(css: string): string {
   let out = "";
   let i = 0;
@@ -413,19 +421,20 @@ export function validateSandboxHtml(
 
   // 3. Direct network APIs (blocked by connect-src 'none').
   const networkMatches: string[] = [];
+  const networkCode = networkSurface(jsSurface);
   if (
-    /(?<![.\w$])fetch\s*\(/.test(jsSurface) ||
-    /\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(/.test(jsSurface)
+    /(?<![.\w$])fetch\s*\(/.test(networkCode) ||
+    /\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(/.test(networkCode)
   ) {
     networkMatches.push("fetch(");
   }
-  if (/\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?XMLHttpRequest\b/.test(jsSurface)) {
+  if (/\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?XMLHttpRequest\b/.test(networkCode)) {
     networkMatches.push("new XMLHttpRequest");
   }
-  if (/\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?WebSocket\b/.test(jsSurface)) {
+  if (/\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?WebSocket\b/.test(networkCode)) {
     networkMatches.push("new WebSocket");
   }
-  if (/\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?EventSource\b/.test(jsSurface)) {
+  if (/\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?EventSource\b/.test(networkCode)) {
     networkMatches.push("new EventSource");
   }
   if (networkMatches.length > 0) {

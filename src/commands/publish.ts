@@ -44,6 +44,7 @@ export type SpecialistBundlePayload = {
     total: number;
     passedCount: number;
     skippedLocal?: boolean | undefined;
+    deferredCaseIds?: string[] | undefined;
   };
 };
 
@@ -245,7 +246,8 @@ export function buildSpecialistBundle(
       threshold: evalResult.threshold,
       total: evalResult.total,
       passedCount: evalResult.passedCount,
-      ...(evalResult.skippedLocal ? { skippedLocal: true } : {}),
+      ...(evalResult.skippedLocal || evalResult.total === 0 ? { skippedLocal: true } : {}),
+      ...(evalResult.deferredCaseIds ? { deferredCaseIds: evalResult.deferredCaseIds } : {}),
     },
   };
 
@@ -345,12 +347,17 @@ export async function publishCommand(
     }
   }
 
+  const warnings = [...validation.warnings];
+  if (evalResult.deferredCaseIds?.length) {
+    const message = `${evalResult.deferredCaseIds.length} case(s) require a live response and were not scored locally. Use "agenticos publish --live --judge" to evaluate before submission.`;
+    if (!options.dryRun) throw new CliError(EXIT_CODES.EVAL_FAILED, message, evalResult);
+    warnings.push(message);
+  }
   const { bundle, bundleSha256, totalBytes } = buildSpecialistBundle(
     options.dir,
     evalResult,
     effectiveReleaseNotes ? { releaseNotes: effectiveReleaseNotes } : undefined,
   );
-  const warnings = [...validation.warnings];
   if (resolvedNotes.source !== "manifest") {
     for (const warning of resolvedNotes.warnings) {
       if (!warnings.includes(warning)) warnings.push(warning);
@@ -619,7 +626,7 @@ export async function publishCommand(
         body: JSON.stringify(evalBodyPayload),
       },
     );
-    if (!remoteEvalResponse.ok && remoteEvalResponse.status !== 404) {
+    if (!remoteEvalResponse.ok && (options.live || remoteEvalResponse.status !== 404)) {
       const exitCode =
         remoteEvalResponse.status === 401 || remoteEvalResponse.status === 403
           ? EXIT_CODES.AUTH_ERROR
@@ -646,6 +653,15 @@ export async function publishCommand(
         };
       } | null;
       const remoteEval = evalBody?.data?.eval;
+      if (
+        options.live &&
+        (typeof remoteEval?.passed !== "boolean" || remoteEval.deferredCaseIds?.length)
+      ) {
+        throw new CliError(
+          EXIT_CODES.EVAL_FAILED,
+          "No completed live evaluation was returned. Submission blocked.",
+        );
+      }
       if (remoteEval?.deferredCaseIds?.length) {
         warnings.push(
           `Hosted static checks did not run ${remoteEval.deferredCaseIds.length} output case(s). Run "agenticos eval --live" to check generated replies.`,

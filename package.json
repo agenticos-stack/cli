@@ -1,6 +1,6 @@
 {
   "name": "@agenticos-stack/cli",
-  "version": "0.17.6",
+  "version": "0.17.7",
   "description": "Official Partner Developer CLI for building, validating, testing, and publishing AgenticOS MCP specialists.",
   "license": "MIT",
   "author": "AgenticOS",

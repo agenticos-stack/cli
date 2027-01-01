@@ -726,7 +726,9 @@ Eval suite format (`evals/smoke.json`):
 
 Supported assertion keys per case: `contains`, `notContains`, `regex`, `minLength`, `maxLength` (plus automatic internal pricing-opacity checks on every response).
 
-`agenticos eval` checks a local preview reply by default. Hosted static checks validate the bundle and safety rules without generating a reply. The API lists unrun output cases in `deferredCaseIds` and excludes them from the static pass rate. If every case needs a reply, the static result covers baseline validation only.
+`agenticos eval` checks text-only cases against a local preview. Cases with tool, surface, Canvas or rubric assertions need a real turn: the preview defers the whole case, including its text assertions. `--endpoint` still checks every supplied reply. Hosted static checks validate the bundle and safety rules without generating a reply. Both report `deferredCaseIds` separately from scored cases. If all cases are deferred, a successful preflight means the suite validated, not that any answer passed.
+
+`agenticos publish --dry-run` reports deferred cases without making a network request. For these suites, save a draft with `agenticos publish --draft` or explicitly request a metered run with `agenticos publish --live --judge` before submission. The judge checks rubrics. Plain publish stops before upload when the local preview deferred cases.
 
 Use `agenticos eval --live` to check generated output. For a data-driven Canvas, text assertions check the reply, title and filled `canvas-data`, not the template code or specialist instructions. A static pass is not a live result.
 
