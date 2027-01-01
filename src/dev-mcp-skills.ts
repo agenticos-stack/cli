@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  PLATFORM_TOOLS_PUBLIC_URL,
+  PLATFORM_TOOLS_REFERENCE_MD,
+} from "./platform-tools-catalog.js";
 import type { LoadedSpecialistBundle } from "./specialist-runtime.js";
 
 export const SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills";
@@ -45,31 +49,39 @@ description: "Authoritative developer playbook for building AgenticOS specialist
 # AgenticOS Specialist Development Guide
 
 Read the bundled reference sheets before modifying specialist manifests, bundled functions, Canvas templates, or Mini-Apps:
-- \`skill://agenticos-specialist-dev/references/tool-architecture.md\` — 3-tier tool hierarchy (Tier 1 capabilities -> Tier 2 bundled \`functions[]\` / \`miniApp\` / \`templates[]\` -> Tier 3 external \`tools[]\`; zero platform custom tools).
+- \`skill://agenticos-specialist-dev/references/tool-architecture.md\` — 3-tier tool hierarchy (28 Tier 1 capabilities + \`mcpBridge\` -> Tier 2 bundled \`functions[]\` / \`miniApp\` / \`templates[]\` / \`storage\` -> Tier 3 external \`tools[]\`; zero platform custom tools).
+- \`skill://agenticos-specialist-dev/references/platform-tools.md\` — Full Tier 1 platform tool catalog (39 built-in tools + 8 Managed OAuth connectors): exact tool names, parameters, \`run_js\` allowlist, disabled scopes, and retail token charges (also via \`agenticos tools\` or ${PLATFORM_TOOLS_PUBLIC_URL}).
 - \`skill://agenticos-specialist-dev/references/chat-surfaces.md\` — Chat Portal Chrome Freeze, surface selection, zero-CDN sandbox CSP, and \`window.agenticosCanvas\` bridge contract.
 - \`skill://agenticos-specialist-dev/references/visual-standards.md\` — Option A cool-zinc tokens (\`/canvas-tokens.css\`), bilingual EN/\`zh-HK\` layout, \`360px\` narrow-panel responsiveness, and \`512x512\` raster avatar standards.
 
 ## Recommended Local & Cloud Loop
-1. \`agenticos init <slug> --template app-storage\` — Scaffold a per-user SQLite (\`SpecialistDataDO\`) + Mini-App + bundled functions starter (see \`examples/hk-personal-finance-analyst/\` for a complete flagship reference).
-2. \`agenticos validate\` — Verify manifest schema, \`storage/descriptor.json\` + migration SHA-256 digests, sandbox HTML, SSRF rules, secrets, and avatar dimensions.
-3. \`agenticos fn test <name> --args '{}'\` — Run Tier 2 bundled functions in a local isolated VM (add \`--live\` for Cloudflare V8).
-4. \`agenticos dev\` — Preview Chat, Mini-App (with local in-memory \`window.agenticosCanvas.db\`), Canvas, Trace, and SEP-2640 MCP skills locally with hot-reload.
-5. \`agenticos eval --live --trace\` — Verify end-to-end grounded behavior before publishing.
-6. \`agenticos publish --draft\` & \`agenticos preview create --guest\` — Share an isolated draft preview link (or author storage schemas over MCP with \`set_specialist_storage\`).
-7. \`agenticos publish\` — Submit for Marketplace review when ready.
+1. \`agenticos init <slug> --template app-storage\` — Scaffold an isolated per-user SQLite + Mini-App + bundled functions starter (see \`examples/hk-personal-finance-analyst/\` for a complete flagship reference).
+2. \`agenticos tools --metered\` — Inspect Tier 1 built-in tool names, parameters, \`run_js\` eligibility, and user-wallet token charges offline.
+3. \`agenticos validate\` — Verify manifest schema, \`storage/descriptor.json\` + migration SHA-256 digests, sandbox HTML, SSRF rules, secrets, and avatar dimensions.
+4. \`agenticos fn test <name> --args '{}'\` — Run Tier 2 bundled functions in a local isolated VM (add \`--live\` for Cloudflare V8).
+5. \`agenticos dev\` — Preview Chat, Mini-App (with local in-memory \`window.agenticosCanvas.db\`), Canvas, Trace, and SEP-2640 MCP skills locally with hot-reload.
+6. \`agenticos eval --live --trace\` — Verify end-to-end grounded behavior before publishing.
+7. \`agenticos publish --draft\` & \`agenticos preview create --guest\` — Share an isolated draft preview link (or author storage schemas over MCP with \`set_specialist_storage\`).
+8. \`agenticos publish\` — Submit for Marketplace review when ready.
 `;
 
 const REF_TOOL_ARCHITECTURE_MD = `# 3-Tier Specialist Tool Architecture
 
 Choose the **lowest tier** that solves the user's job. Never add specialist-specific custom tools, API routes, capability flags, or React panels to the AgenticOS platform.
 
-## Tier 1 — Platform Built-ins (\`capabilities.*\` & \`capabilities.connectors[]\`)
-- Zero partner code or hosting: \`memory\`, \`webBrowsing\`, \`codeMode\`, \`interactiveCanvas\`, \`actionCards\`, \`audioCapture\`, \`mediaGeneration\`, \`websitePublishing\`, \`fileReading\`, \`reminders\`, \`productCards\`, \`structuredRecords\`, \`appStorage\`, \`customSkills\`, \`teamMembers\`.
-- User-owned accounts belong in \`capabilities.connectors[]\` (\`gmail\`, \`google_drive\`, \`facebook\`, \`instagram\`, \`meta_ads\`, \`google_search_console\`, \`google_analytics\`, \`imap_smtp\`).
+## Tier 1 — 28 Canonical Horizontal Capabilities (\`capabilities.*\` & \`capabilities.connectors[]\`)
+- Core: \`memory\`, \`webBrowsing\`, \`codeMode\`, \`interactiveCanvas\`, \`fileReading\`, \`actionCards\`, \`customSkills\`
+- Media & Capture: \`audioCapture\`, \`mediaGeneration\`, \`asyncMediaRender\` (with declarative \`renderGateway\` + host-pinned Partner Secret), \`qrScanner\` (host-mediated \`window.agenticosCanvas.scanQr()\` modal for Mini-Apps), \`videoEditor\`
+- Data, Commerce & Structured UI: \`appStorage\`, \`productCards\`, \`structuredRecords\`, \`websitePublishing\`
+- Productivity, Messaging & Collaboration: \`teamMembers\`, \`reminders\`, \`email\`, \`googleDrive\`, \`whatsappInbox\`, \`whatsappInboxMode\` (\`"full" | "draft_only"\`), \`whatsappEnquiries\`
+- Marketing & Analytics: \`socialMedia\`, \`metaAds\`, \`searchConsole\`, \`analytics\`
+- Generic connectors: \`connectors\` (up to 16 lowercase keys: \`gmail\`, \`google_drive\`, \`facebook\`, \`instagram\`, \`meta_ads\`, \`google_search_console\`, \`google_analytics\`, \`imap_smtp\`).
+- Top-level \`mcpBridge\` (\`{ connectorKey, uiOnly: true, allowedTools[], maxCallsPerMinute? }\`): Host-mediated User-OAuth MCP bridge for Mini-Apps (\`window.agenticosCanvas.mcp.call()\`). When \`uiOnly: true\` (default), \`connectorKey\` tools are excluded from LLM turns and Code Mode.
+- Read \`references/platform-tools.md\` (or run \`agenticos tools\` / visit ${PLATFORM_TOOLS_PUBLIC_URL}) for exact Tier 1 tool names (\`web_search\`, \`fetch_url\`, \`generate_pdf\`, \`list_media_models\`, \`generate_image\`, \`generate_video\`, \`find_team_members\`, etc.), parameters, \`run_js\` eligibility, disabled scopes, and user-wallet token charges.
 
 ## Tier 2 — Agent-Bundled Primitives (Default for Specialist Logic & UI)
 - **\`functions[]\`:** Up to 8 sandboxed JS/MJS/TS/MTS modules (\`<= 256 KiB\` compiled each, \`512 KiB\` total, relative local imports auto-inlined). Direct network is disabled (\`globalOutbound: null\`); opt into up to 4 public HTTPS \`allowedHosts\` for host-pinned \`ctx.fetch\` with encrypted Partner Secrets and optional per-call \`billing\`. When \`capabilities.appStorage: true\`, functions also receive \`ctx.db.{schema,query,aggregate,get,create,update,delete,batch}\` (mark read-only functions \`readOnly: true\` for \`run_js\` Code Mode).
-- **\`storage\` (\`capabilities.appStorage: true\`):** Dedicated per-user SQLite database (\`SpecialistDataDO\` + \`app-storage/v1\`, zero raw SQL, 48-byte UTF-8 \`LIKE\` cap, 16 MiB soft cap). Scaffold with \`agenticos init --template app-storage\`, author remotely via Consumer MCP \`set_specialist_storage\`, and see \`examples/hk-personal-finance-analyst/\` as the flagship relational Mini-App example.
+- **\`storage\` (\`capabilities.appStorage: true\`):** Dedicated isolated per-user SQLite database (\`app-storage/v1\`, zero raw SQL, 48-byte UTF-8 \`LIKE\` cap, 16 MiB soft cap). Scaffold with \`agenticos init --template app-storage\`, author remotely via Consumer MCP \`set_specialist_storage\`, and see \`examples/hk-personal-finance-analyst/\` as the flagship relational Mini-App example.
 - **\`miniApp\` + \`miniApp.assets[]\`:** Self-contained \`app/*.html\` (\`<= 200 KiB\`) plus up to 16 companion R2 static/WASM assets (\`<= 2 MiB\` each, \`8 MiB\` total).
 - **\`templates[]\`:** Self-contained HTML Canvas deliverables (\`<= 120,000\` chars) or schema-backed data-driven players (\`#canvas-schema\` \`<= 8 KiB\`, \`maxItems <= 256\`).
 
@@ -112,6 +124,8 @@ Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and writte
 - \`db.schema/query/aggregate/get/create/update/delete/batch/snapshot/reset\`: per-user SQLite (\`capabilities.appStorage: true\`); columns live on \`record.values\` (NOT \`record.data\`); escaped \`LIKE\` patterns capped at 48 UTF-8 bytes; fails closed (\`403\`) in guest/widget/preview sessions — always fall back gracefully to \`storage\` or local state
 - \`assets\` & \`fetchAsset(name)\`: R2 static/WASM companion assets
 - \`callFunction(name, args)\`: zero-LLM call to this specialist's own bundled \`functions[]\`
+- \`mcp.call({ tool, arguments?, idempotencyKey? })\`: host-mediated User-OAuth MCP call against \`mcpBridge.connectorKey\` (allowlisted \`mcpBridge.allowedTools\` only; \`uiOnly: true\` excludes the connector from LLM turns; fails closed with \`403\` in guest/widget/preview sessions)
+- \`scanQr(opts?)\`: host-mediated QR scanner modal (\`capabilities.qrScanner: true\` in authenticated Chat sessions)
 - \`sendAction("composer.draft", { text, mode: "prefill" })\` or \`sendAction(action, payload, label)\`
 - \`onHostMessage(handler)\`, \`copyText(text)\`, \`reportResult(summary)\`, \`renderMedia(input)\` (private pilot)
 `;
@@ -148,6 +162,11 @@ const BUILTIN_DEV_FILES: Readonly<Record<string, { description: string; text: st
   "references/tool-architecture.md": {
     description: "3-tier specialist tool architecture (Tier 1/2/3) and zero platform custom tools.",
     text: REF_TOOL_ARCHITECTURE_MD,
+  },
+  "references/platform-tools.md": {
+    description:
+      "Full Tier 1 platform tool catalog (39 built-in tools + 8 connectors): names, params, run_js allowlist, and retail token charges.",
+    text: PLATFORM_TOOLS_REFERENCE_MD,
   },
   "references/visual-standards.md": {
     description: "Option A cool-zinc visual tokens, responsive layout, and raster avatar rules.",
@@ -399,7 +418,7 @@ export function getDevMcpPrompt(
               `Target locale: ${locale}`,
               `Current local specialist: ${bundle.manifest.name} (${bundle.manifest.slug}, category: ${bundle.manifest.category})`,
               "",
-              "Before proposing changes, read `skill://agenticos-specialist-dev/SKILL.md` and its references (`tool-architecture.md`, `chat-surfaces.md`, `visual-standards.md`).",
+              "Before proposing changes, read `skill://agenticos-specialist-dev/SKILL.md` and its references (`tool-architecture.md`, `platform-tools.md`, `chat-surfaces.md`, `visual-standards.md`).",
               "Cover:",
               "1. Tier 1 built-in capabilities (`capabilities.*`, `capabilities.connectors[]`) vs Tier 2 bundled `functions[]` / `miniApp` / `templates[]` vs Tier 3 external `tools[]` (zero platform custom tools).",
               "2. Smallest Chat surface required (respecting Chat Portal Chrome Freeze — no duplicate titlebar, composer, history, or fake approval dialogs).",
@@ -435,7 +454,7 @@ export function getDevMcpPrompt(
               `- Storage: ${bundle.storage ? `${bundle.storage.bundle.descriptor.app} (v${bundle.storage.bundle.descriptor.schema_version})` : "none"}`,
               `- External Tools: ${bundle.manifest.tools.length}`,
               "",
-              "Check against `skill://agenticos-specialist-dev/SKILL.md`:",
+              "Check against `skill://agenticos-specialist-dev/SKILL.md` and `references/platform-tools.md`:",
               "1. No endpoint-less placeholder tools in `tools[]`; prefer Tier 2 `functions[]` over Tier 3 external endpoints.",
               "2. Zero-CDN sandbox compliance in HTML templates & Mini-App (no external CDNs, `localStorage`, `sessionStorage`, `window.open`, `fetch`, or raw `parent.postMessage`).",
               "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), EN/`zh-HK` locale handling, and `360px` narrow-panel responsiveness.",

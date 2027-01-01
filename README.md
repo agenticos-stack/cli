@@ -61,6 +61,7 @@ agenticos widget rotate-key --hmac-secret
 agenticos ratings
 agenticos secrets set VENDOR_API_KEY --host api.vendor.example --value-env VENDOR_TOKEN
 agenticos logs --window 7d --status failed --limit 20
+agenticos tools --metered
 agenticos whoami
 agenticos keys list
 agenticos list
@@ -688,6 +689,27 @@ agenticos dev --tunnel search_items=http://127.0.0.1:3001/v1/items?q={query}
 ```
 
 ---
+
+### `agenticos tools [name|query]`
+
+Browse the bundled, provider-abstracted Tier 1 Platform Tools catalog offline (zero network or credentials required) — including exact tool names, capability flags, `run_js` eligibility, disabled scopes, parameters, and retail user-wallet token charges. Interactive web directory: [developers.agenticos.hk/tool-library](https://developers.agenticos.hk/tool-library).
+
+```bash
+agenticos tools
+agenticos tools --metered
+agenticos tools --run-js
+agenticos tools --capability webBrowsing
+agenticos tools web_search
+agenticos tools web_search --json
+```
+
+**Options:**
+
+- `--metered` — Show only metered tools with user-wallet token charges
+- `--run-js` — Show only read-only tools callable inside Code Mode (`run_js`)
+- `--capability <key>` — Filter by capability key (e.g. `webBrowsing`, `appStorage`, `connectors`)
+- `--search <query>` — Filter by tool name, summary, capability key, or parameter name (same as positional query)
+- `--json` — Output machine-readable JSON
 
 ### `agenticos validate`
 

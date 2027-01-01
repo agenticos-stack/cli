@@ -309,6 +309,13 @@ export {
   type RatingsSummary,
 } from "./commands/ratings.js";
 export {
+  formatToolsOutput,
+  toolsCommand,
+  type PlatformToolListingItem,
+  type ToolsCommandOptions,
+  type ToolsCommandResult,
+} from "./commands/tools.js";
+export {
   CliError,
   EXIT_CODES,
   cliHelpText,

@@ -32,6 +32,7 @@ import { fnTestCommand } from "./commands/fn.js";
 import { avatarCommand, type AvatarAction } from "./commands/avatar.js";
 import { formatWidgetSummary, widgetCommand, type WidgetAction } from "./commands/widget.js";
 import { formatRatingsReport, ratingsCommand } from "./commands/ratings.js";
+import { formatToolsOutput, toolsCommand } from "./commands/tools.js";
 
 export { CliError, EXIT_CODES, type ExitCode };
 
@@ -62,6 +63,7 @@ const VALUE_FLAGS = new Set([
   "args",
   "auth-mode",
   "bump",
+  "capability",
   "category",
   "currency",
   "daily-token-cap",
@@ -95,6 +97,7 @@ const VALUE_FLAGS = new Set([
   "reviewed-sha256",
   "rate-limit",
   "save-proposal",
+  "search",
   "slug",
   "status",
   "template",
@@ -120,10 +123,12 @@ const BOOLEAN_FLAGS = new Set([
   "json",
   "judge",
   "live",
+  "metered",
   "no-browser",
   "no-watch",
   "offline",
   "public-key",
+  "run-js",
   "trace",
   "verify",
   "version",
@@ -241,6 +246,7 @@ export function cliHelpText(): string {
     "  validate               Validate manifest, files, functions, Mini-App assets, tool SSRF rules, bundle size, and security",
     "  fn test <name>         Run a bundled function locally in isolated VM or remotely (--args '<json>', --live)",
     "  eval                   Execute specialist eval suite (--live [--judge] [--trace])",
+    "  tools [name|query]     Browse Tier 1 platform tools, params, and token charges offline (--metered, --run-js, --capability)",
     "  dev                    Start Dev Console UI (/), hot-reload, /trace, /chat & MCP (/mcp) (--cloud/--offline, --tunnel)",
     "  avatar [set|delete]    Upload a PNG/JPEG/WebP specialist avatar (--draft) or delete the current avatar",
     "  widget [get|set|rotate-key]  Inspect, configure, or rotate keys on a specialist's embeddable website widget",
@@ -1449,6 +1455,21 @@ export async function runCli(
           writeJson({ ok: true, command, ...result });
         } else {
           io.stdout(`${formatRatingsReport(result)}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      case "tools": {
+        const result = toolsCommand({
+          query: parsed.positionals[0] ?? stringFlag(parsed.flags, "search"),
+          metered: boolFlag(parsed.flags, "metered"),
+          runJs: boolFlag(parsed.flags, "run-js"),
+          capability: stringFlag(parsed.flags, "capability"),
+        });
+        if (parsed.json) {
+          writeJson({ ok: true, command, ...result });
+        } else {
+          io.stdout(`${formatToolsOutput(result)}\n`);
         }
         return EXIT_CODES.OK;
       }

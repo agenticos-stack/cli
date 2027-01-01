@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startDevServer, type DevServerHandle } from "./commands/dev.js";
 import { initCommand } from "./commands/init.js";
 import { DEV_SKILL_URI, SKILLS_EXTENSION_ID } from "./dev-mcp-skills.js";
+import { PLATFORM_TOOLS_REFERENCE_MD } from "./platform-tools-catalog.js";
 import { assertNoInternalCostLeak } from "./security.js";
 
 const tempDirs: string[] = [];
@@ -704,6 +705,7 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
         "skill://agenticos-specialist-dev/references/chat-surfaces.md",
         "skill://agenticos-specialist-dev/references/visual-standards.md",
         "skill://agenticos-specialist-dev/references/tool-architecture.md",
+        "skill://agenticos-specialist-dev/references/platform-tools.md",
       ]),
     );
 
@@ -721,6 +723,7 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     const resList = await rpc(6, "resources/list");
     const resUris = ((resList.result?.resources ?? []) as Array<{ uri: string }>).map((r) => r.uri);
     expect(resUris).toContain("skill://agenticos-specialist-dev/references/visual-standards.md");
+    expect(resUris).toContain("skill://agenticos-specialist-dev/references/platform-tools.md");
     expect(resUris).toContain("skill://specialists/skills-dev-bot/checklist/SKILL.md");
 
     const refRead = await rpc(7, "resources/read", {
@@ -729,6 +732,36 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     const refContents = (refRead.result?.contents ?? []) as Array<{ uri: string; text: string }>;
     expect(refContents[0]?.text).toContain("#fafafa");
     expect(refContents[0]?.text).toContain("512x512");
+
+    const platformToolsRef = await rpc(72, "resources/read", {
+      uri: "skill://agenticos-specialist-dev/references/platform-tools.md",
+    });
+    const platformToolsText =
+      ((platformToolsRef.result?.contents ?? []) as Array<{ text: string }>)[0]?.text ?? "";
+    expect(platformToolsText).toBe(PLATFORM_TOOLS_REFERENCE_MD);
+    expect(() => assertNoInternalCostLeak(platformToolsText)).not.toThrow();
+
+    const toolArchRef = await rpc(73, "resources/read", {
+      uri: "skill://agenticos-specialist-dev/references/tool-architecture.md",
+    });
+    const toolArchText =
+      ((toolArchRef.result?.contents ?? []) as Array<{ text: string }>)[0]?.text ?? "";
+    for (const expected of [
+      "whatsappInbox",
+      "qrScanner",
+      "asyncMediaRender",
+      "mcpBridge",
+      "email",
+      "googleDrive",
+      "analytics",
+      "references/platform-tools.md",
+    ]) {
+      expect(toolArchText).toContain(expected);
+    }
+    expect(toolArchText).not.toMatch(
+      /SpecialistDataDO|kitesurf|perplexity|parallel\.ai|composio|brave|\bexa\b|openrouter/i,
+    );
+    expect(() => assertNoInternalCostLeak(toolArchText)).not.toThrow();
 
     // Hot-reload updates local bundled skill read live via resources/read
     writeFileSync(
