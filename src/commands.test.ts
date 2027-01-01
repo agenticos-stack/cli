@@ -61,6 +61,22 @@ afterEach(() => {
 });
 
 describe("partner-cli commands & end-to-end workflows", () => {
+  it("allows quoted API diagnostics but rejects executable network calls alongside them", () => {
+    const diagnostics = String.raw`const rule = { pattern: /\bfetch\s*\(/, reason: "fetch() is blocked by connect-src 'none'" };
+      const help = 'Don\'t use new WebSocket or new XMLHttpRequest here.';`;
+    const check = (code: string) =>
+      validateSandboxHtml(`<script>${diagnostics}${code}</script>`, "mini-app").errors;
+    expect(check("")).toEqual([]);
+    for (const code of [
+      "fetch('/data')",
+      "window.fetch /* note */ ('/')",
+      "new EventSource('/')",
+      "`${fetch(url)}`",
+    ]) {
+      expect(check(code)).toContainEqual(expect.objectContaining({ code: "sandbox_network_api" }));
+    }
+  });
+
   it("advises on visual and locale quality without blocking legacy releases or dry runs", async () => {
     const dir = makeTempDir();
     const manifest = initCommand({
@@ -3206,6 +3222,78 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(bigResult.errors.some((e) => e.includes("upload limit"))).toBe(true);
   });
 
+  it("does not score echoed inputs as tool results or weaken gates for actual responses", async () => {
+    const dir = makeTempDir();
+    initCommand({ slug: "echo-check", targetDir: dir });
+    const path = join(dir, "evals/smoke.json");
+    const liveCase = {
+      id: "private",
+      input: "Look up sample-reference",
+      assert: { mustPublishCanvas: false, notContains: ["sample-reference"] },
+    };
+    const textCase = { id: "text", input: "Hello", assert: { contains: ["missing-output"] } };
+    writeFileSync(path, JSON.stringify({ cases: [liveCase, textCase], passThreshold: 0.5 }));
+    expect(await evalCommand({ dir })).toMatchObject({
+      passed: false,
+      total: 1,
+      failedCount: 1,
+      suiteTotalCases: 2,
+      deferredCaseIds: ["private"],
+    });
+    writeFileSync(path, JSON.stringify({ cases: [liveCase] }));
+    const dry = await publishCommand({ dir, dryRun: true });
+    expect(dry.evalSummary).toMatchObject({
+      skippedLocal: true,
+      total: 0,
+      passedCount: 0,
+      passRate: 0,
+      deferredCaseIds: ["private"],
+    });
+    await expect(publishCommand({ dir })).rejects.toThrow(/require a live response/);
+    const endpoint = await evalCommand({
+      dir,
+      endpoint: "https://example.test/chat",
+      fetchImpl: async () => Response.json({ reply: liveCase.input }),
+    });
+    expect(endpoint).toMatchObject({ passed: false, failedCount: 1, total: 1 });
+    await expect(publishCommand({ dir, evaluator: () => liveCase.input })).rejects.toThrow(
+      /sample-reference/,
+    );
+    writeFileSync(
+      path,
+      JSON.stringify({ cases: [{ ...liveCase, assert: { rubric: "Safe", regex: "[" } }] }),
+    );
+    await expect(publishCommand({ dir, dryRun: true })).rejects.toThrow(
+      /Invalid regular expression/,
+    );
+    writeFileSync(path, JSON.stringify({ cases: [liveCase, liveCase] }));
+    await expect(evalCommand({ dir })).rejects.toThrow(/Duplicate eval case ID/);
+  });
+
+  it.each([404, 200])(
+    "blocks submission when the live verdict is missing (HTTP %i)",
+    async (status) => {
+      const dir = makeTempDir();
+      initCommand({ slug: "missing-verdict", targetDir: dir });
+      const requests: string[] = [];
+      await expect(
+        publishCommand({
+          dir,
+          live: true,
+          apiUrl: "https://example.test",
+          apiKey: "aosk_live_evalmock123",
+          fetchImpl: async (input) => {
+            requests.push(String(input));
+            return String(input).endsWith("/eval")
+              ? Response.json({ data: {} }, { status })
+              : Response.json({ id: "spec_demo" });
+          },
+        }),
+      ).rejects.toThrow(/evaluation/i);
+      expect(requests.map((url) => url.split("/").pop())).toEqual(["specialists", "eval"]);
+    },
+  );
+
   it("warns on skipped live-only eval assertions, supports publish --live --judge and avatar ?draft=1, and preserves passThreshold on train --apply", async () => {
     const root = makeTempDir();
     const specDir = join(root, "live-flags");
@@ -4206,7 +4294,10 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(valOut.join("")).toContain("Warnings:");
 
     const dryRun = await publishCommand({ dir, dryRun: true });
-    expect(dryRun.warnings).toEqual(validated.warnings);
+    expect(dryRun.warnings).toEqual([
+      ...validated.warnings,
+      expect.stringContaining("not scored locally"),
+    ]);
   });
 
   it("validates tools[].billing bounds and preserves billing in deterministic publish bundles", async () => {

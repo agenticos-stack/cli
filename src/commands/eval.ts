@@ -18,7 +18,18 @@ export const evalAssertionSchema = z.strictObject({
   mustRenderSurface: z.array(z.string().min(1)).max(4).optional(),
   mustPublishCanvas: z.boolean().optional(),
   rubric: z.string().trim().min(1).max(500).optional(),
-  regex: z.string().min(1).optional(),
+  regex: z
+    .string()
+    .min(1)
+    .refine((pattern) => {
+      try {
+        new RegExp(pattern);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid regular expression")
+    .optional(),
   minLength: z.number().int().nonnegative().optional(),
   maxLength: z.number().int().positive().optional(),
 });
@@ -46,7 +57,13 @@ export type EvalCase = z.infer<typeof evalCaseSchema>;
 export const evalSuiteSchema = z.strictObject({
   passThreshold: z.number().min(0).max(1).default(0.9),
   mocks: z.record(z.string(), evalToolMockSchema).optional(),
-  cases: z.array(evalCaseSchema).min(1),
+  cases: z
+    .array(evalCaseSchema)
+    .min(1)
+    .refine(
+      (cases) => new Set(cases.map((entry) => entry.id)).size === cases.length,
+      "Duplicate eval case ID",
+    ),
 });
 export type EvalSuite = z.infer<typeof evalSuiteSchema>;
 
@@ -96,6 +113,7 @@ export type EvalCommandResult = {
   totalTokensUsed?: number | undefined;
   judgeEnabled?: boolean | undefined;
   skippedLiveAssertions?: string[] | undefined;
+  deferredCaseIds?: string[] | undefined;
   skippedLiveCases?: number | undefined;
   suiteTotalCases?: number | undefined;
   results: EvalCaseResult[];
@@ -385,17 +403,9 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
 
   const results: EvalCaseResult[] = [];
   const suiteSkippedAssertions = new Set<string>();
+  const deferredCaseIds: string[] = [];
 
   for (const evalCase of suite.cases) {
-    let output: string;
-    if (options.evaluator) {
-      output = await options.evaluator(evalCase, bundle);
-    } else if (options.endpoint) {
-      output = await runRemoteEvaluation(options.endpoint, evalCase, bundle, fetchFn);
-    } else {
-      output = generateLocalSpecialistReply(bundle, evalCase.input, evalCase.skill).reply;
-    }
-
     const caseSkipped: string[] = [];
     if (evalCase.assert.mustCallTools && evalCase.assert.mustCallTools.length > 0) {
       caseSkipped.push("mustCallTools");
@@ -416,6 +426,20 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
       suiteSkippedAssertions.add(item);
     }
 
+    // A checklist echoes the input, not the response produced after a tool or Canvas turn.
+    // Keep each such case intact for live eval. A supplied response still gets every text check.
+    if (caseSkipped.length > 0 && !options.evaluator && !options.endpoint) {
+      deferredCaseIds.push(evalCase.id);
+      continue;
+    }
+    let output: string;
+    if (options.evaluator) {
+      output = await options.evaluator(evalCase, bundle);
+    } else if (options.endpoint) {
+      output = await runRemoteEvaluation(options.endpoint, evalCase, bundle, fetchFn);
+    } else {
+      output = generateLocalSpecialistReply(bundle, evalCase.input, evalCase.skill).reply;
+    }
     const failures = evaluateCaseOutput(evalCase, output);
     results.push({
       id: evalCase.id,
@@ -434,7 +458,8 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
   const skippedLiveAssertions = [...suiteSkippedAssertions];
 
   return {
-    passed: passRate >= threshold,
+    passed: total === 0 || passRate >= threshold,
+    ...(deferredCaseIds.length ? { deferredCaseIds, suiteTotalCases: suite.cases.length } : {}),
     passRate,
     threshold,
     total,

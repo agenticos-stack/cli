@@ -503,7 +503,9 @@ export async function runCli(
               ? ` [LIVE LLM${result.modelLabel ? ` · ${result.modelLabel}` : ""}${result.totalTokensUsed !== undefined ? ` · ${result.totalTokensUsed} tok` : ""}]`
               : "";
           io.stdout(
-            `Eval passed${liveNote}: ${result.passedCount}/${result.total} (${(result.passRate * 100).toFixed(1)}% >= ${(result.threshold * 100).toFixed(1)}%)\n`,
+            result.total === 0
+              ? "Eval suite validated; no replies scored.\n"
+              : `Eval passed${liveNote}: ${result.passedCount}/${result.total} (${(result.passRate * 100).toFixed(1)}% >= ${(result.threshold * 100).toFixed(1)}%)\n`,
           );
           if (boolFlag(parsed.flags, "trace")) {
             for (const c of result.results) {
@@ -529,9 +531,12 @@ export async function runCli(
               }
             }
           }
+          if (result.deferredCaseIds?.length) {
+            io.stderr(`Deferred for live evaluation: ${result.deferredCaseIds.join(", ")}\n`);
+          }
           if (result.skippedLiveAssertions && result.skippedLiveAssertions.length > 0) {
             io.stderr(
-              `Warning: Local static eval skipped live-only assertion(s): ${result.skippedLiveAssertions.join(", ")}. Run "agenticos publish --draft && agenticos eval --live" to verify them.\n`,
+              `Warning: Local static eval skipped live-only assertion(s): ${result.skippedLiveAssertions.join(", ")}. Run "agenticos publish --draft && agenticos eval --live --judge" to verify them.\n`,
             );
           }
           if (result.skippedLiveCases && result.skippedLiveCases > 0) {
