@@ -1075,6 +1075,21 @@ Run deterministic JS/TS logic or host-pinned HTTPS API wrappers directly inside 
 
 ### Tier 2 Bundled Mini-App & Static/WASM Assets (`miniApp` & `miniApp.assets[]`)
 
+#### Mini-App layout and navigation
+
+Choose the layout by the work, not the specialist name. Chat owns the title, Reload, desktop Expand, Close and the switch to an actual Canvas. Do not repeat that toolbar. Start with the current project or task, not a second app title.
+
+- **Visual editor** (packaging): keep the object in view. Place appearance controls beside it when wide, below it or in a controls sheet when narrow. Preserve edits on resize.
+- **Single task** (invoice): keep fields, line items and the live total in one flow. Stack controls on phones. A printable preview is a result, not another form tab.
+- **Tool picker** (QR codes): use one row of named peer modes. If labels do not fit, show a labeled picker with the current mode. Keep each mode’s values when switching.
+- **Records** (deposits): pair the searchable list with a detail view. On narrow panels show one view at a time. Back restores the filter, selected row, scroll position and focus. Distinguish loading, empty, unavailable and failed reads.
+
+Lead with one primary action per state. Keep object controls near the object, steps for ordered work and occasional commands in a labeled More menu. Escape dismisses the innermost menu first and returns focus. Keep costs, review and confirmation visible. A local download or a Chat draft is not a saved Canvas. Show a saved result only after the host confirms one.
+
+Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and written zh-HK. Use the shared `--field-text` size (16px below 768px, 13px otherwise), 44px touch targets and local scrolling for wide tables. Check keyboard operation, edits across mode changes, close/reopen and export. Test Reload separately: it restarts the frame.
+
+#### Bundle files
+
 Ship a rich client-side studio sidebar (`app/index.html`, max 200 KiB HTML) plus optional companion static/WASM assets hosted in R2 (up to **16 files**, **2 MiB per file**, **8 MiB total**; allowlisted extensions: `.js`, `.mjs`, `.wasm`, `.webp`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.json`, `.css`, `.woff2`):
 
 ```json
