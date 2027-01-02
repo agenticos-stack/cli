@@ -452,6 +452,7 @@ export const specialistCapabilitiesSchema = z.strictObject({
   audioCapture: z.boolean().optional(),
   mediaGeneration: z.boolean().optional(),
   websitePublishing: z.boolean().optional(),
+  websiteFormSubmissionsRead: z.boolean().optional(),
   fileReading: z.boolean().optional(),
   reminders: z.boolean().optional(),
   email: z.boolean().optional(),
