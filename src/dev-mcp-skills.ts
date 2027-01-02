@@ -100,14 +100,16 @@ const REF_CHAT_SURFACES_MD = `# Chat Surfaces, Chrome Freeze & Sandbox Bridge
 
 ## Mini-App layout and navigation
 
-Choose the layout by the work, not the specialist name. Chat owns the title, Reload, desktop Expand, Close and the switch to an actual Canvas. Do not repeat that toolbar. Start with the current project or task, not a second app title.
+Chat supplies the only app header: title, Reload, desktop Expand, Close and the switch to an actual Canvas. Start the body with the work. Put the object name or More beside the relevant fields, stage or mode picker, never in a second toolbar.
 
 - **Visual editor** (packaging): keep the object in view. Place appearance controls beside it when wide, below it or in a controls sheet when narrow. Preserve edits on resize.
-- **Single task** (invoice): keep fields, line items and the live total in one flow. Stack controls on phones. A printable preview is a result, not another form tab.
+- **Single task** (invoice): keep fields and line items in one flow. Show the live total once, either in the form or beside the primary action. A printable preview is a result, not another form tab.
 - **Tool picker** (QR codes): use one row of named peer modes. If labels do not fit, show a labeled picker with the current mode. Keep each mode’s values when switching.
-- **Records** (deposits): pair the searchable list with a detail view. On narrow panels show one view at a time. Back restores the filter, selected row, scroll position and focus. Distinguish loading, empty, unavailable and failed reads.
+- **Records** (deposits): after a successful empty read, offer the first useful action, such as Add a deposit. Hide search, empty totals, blank detail panes and disabled comparisons until records exist. Distinguish no matches, loading, unavailable and failed reads from first use. Pair the list with details on wide panels; on phones, Back restores the filter, selected row, scroll and focus.
 
-Lead with one primary action per state. Keep object controls near the object, steps for ordered work and occasional commands in a labeled More menu. Escape dismisses the innermost menu first and returns focus. Keep costs, review and confirmation visible. A local download or a Chat draft is not a saved Canvas. Show a saved result only after the host confirms one.
+Keep one primary action per state. Reserve space for any sticky footer. At 390 × 796 CSS pixels, the last essential controls should fit above it. On shorter screens, let the body scroll until the last control and its focus ring are fully visible.
+
+Use steps for ordered work and a labeled More menu for occasional commands. Escape dismisses the innermost menu first and returns focus. Keep costs, review and confirmation visible. A local download or a Chat draft is not a saved Canvas. Show a saved result only after the host confirms one.
 
 Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and written zh-HK. Use the shared \`--field-text\` size (16px below 768px, 13px otherwise), 44px touch targets and local scrolling for wide tables. Check keyboard operation, edits across mode changes, close/reopen and export. Test Reload separately: it restarts the frame.
 
