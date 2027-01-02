@@ -60,9 +60,16 @@ Read the bundled reference sheets before modifying specialist manifests, bundled
 3. \`agenticos validate\` — Verify manifest schema, \`storage/descriptor.json\` + migration SHA-256 digests, sandbox HTML, SSRF rules, secrets, and avatar dimensions.
 4. \`agenticos fn test <name> --args '{}'\` — Run Tier 2 bundled functions in a local isolated VM (add \`--live\` for Cloudflare V8).
 5. \`agenticos dev\` — Preview Chat, Mini-App (with local in-memory \`window.agenticosCanvas.db\`), Canvas, Trace, and SEP-2640 MCP skills locally with hot-reload.
-6. \`agenticos eval --live --trace\` — Verify end-to-end grounded behavior before publishing.
-7. \`agenticos publish --draft\` & \`agenticos preview create --guest\` — Share an isolated draft preview link (or author storage schemas over MCP with \`set_specialist_storage\`).
-8. \`agenticos publish\` — Submit for Marketplace review when ready.
+6. \`agenticos publish --draft\` — Save the candidate before hosted evaluation.
+7. \`agenticos eval --live --judge --trace\` — Inspect actual tool calls, status, summaries, response and judge result; use the Dev Console Trace for call details where needed. A static pass or judge score alone does not prove the right calls were made.
+8. \`agenticos preview create --guest\` — Share an isolated draft preview link (or author storage schemas over MCP with \`set_specialist_storage\`).
+9. \`agenticos publish\` — Submit for Marketplace review when ready.
+
+## Ground specialist answers
+- Register a small factual Markdown guide in \`knowledge[]\`, for example \`"knowledge": ["knowledge/production-guide.md"]\`. With \`memory.bundle\` enabled, instruct the specialist to read it for stable behavior; the first entry is \`read_reference({id: "knowledge:1"})\`. Maintain the guide as facts change.
+- Look up current support with a read-only live capability tool, not a bundled guide. For example, \`list_media_models({})\` with \`capabilities.mediaGeneration: true\` lists currently published media models and token cost estimates. If a lookup fails or is unavailable, say so; do not invent support.
+- For workflows requiring a quote, obtain the actual itemized, user-specific quote from the service for the user's selections and quantities, then obtain explicit approval before proceeding. Neither a knowledge reference nor a capability listing is the user's quote or approval.
+- Include eval cases for reference use, current capability lookup, missing information and approval. Hosted live eval runs only the first 10 persisted cases; exercise additional scenarios with \`agenticos dev --cloud\`, fresh threads and the Dev Console Trace. Avoid irrelevant details and claims unsupported by the reference, live result or user input. Live evaluation uses the hosted service and may be metered.
 `;
 
 const REF_TOOL_ARCHITECTURE_MD = `# 3-Tier Specialist Tool Architecture

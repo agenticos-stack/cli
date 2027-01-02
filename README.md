@@ -1307,11 +1307,21 @@ Set `visibility: "private"` and `allowPublicShare: false` in the manifest before
 - `currency` — 3-letter ISO 4217 currency code (e.g., `USD`, `EUR`, `GBP`, `HKD`, `SGD`).
 - **Revenue sharing:** Standard terms apply unless an operator disables revenue sharing for a specialist. With sharing off, new pass purchases, AI usage and metered tool calls generate no partner earnings. This does not change customer charges or previously earned amounts. A free pass alone does not disable sharing. The policy is not a manifest setting.
 
+### Grounding specialist answers
+
+Separate stable reference facts, current capabilities, and the user's authorization:
+
+1. Put a small, factual guide such as `knowledge/production-guide.md` in the specialist directory and register it in the manifest: `"knowledge": ["knowledge/production-guide.md"]`. Keep it relevant and maintain it when the facts change. With `memory.bundle` enabled, instruct the specialist to read the reference before relying on it. For the first knowledge item, the runtime call is `read_reference({id: "knowledge:1"})`; the ID corresponds to its position in `knowledge[]`.
+2. Use a read-only live capability tool for information that can change. For example, with `capabilities.mediaGeneration: true`, `list_media_models({})` lists currently published media models and their token cost estimates. Do not treat a bundled guide as proof of current support, or a live capability listing as proof of facts it does not provide. If a required lookup fails or is unavailable, say so rather than inventing an answer.
+3. For workflows requiring a quote, obtain the actual **itemized, user-specific quote** from the service for the user's selections and quantities, and obtain explicit approval before proceeding. Neither a reference nor a capability listing is a user quote or approval. Avoid irrelevant details and claims not supported by the reference, live result or user input.
+
+Add cases for reference use, current capability lookup, missing information and approval. Save the candidate with `agenticos publish --draft`, then run `agenticos eval --live --judge --trace` and inspect the actual tool calls, their status and summaries as well as the response and judge result. Hosted live eval runs only the first 10 persisted cases; exercise additional scenarios with `agenticos dev --cloud`, fresh threads and the Dev Console Trace. Use the Trace for call details where needed. A local/static pass or a judge score alone does not establish that the right calls were made. Live evaluation uses the hosted service and may be metered.
+
 ### Memory, Capabilities, Connectors (`capabilities.connectors[]`) & Tier 3 External Tools (`tools[]`)
 
 - `promptFile` — Primary system prompt Markdown file (relative POSIX path)
 - `skills` — Array of progressive skill Markdown playbooks loaded by the specialist runtime
-- `knowledge` — Optional array of reference Markdown knowledge files
+- `knowledge` — Optional array of reference Markdown knowledge files; see [Grounding specialist answers](#grounding-specialist-answers).
 - `templates` — Optional array of HTML/CSS/MD deliverable Canvas templates
 - `tools` — **Tier 3 only**: external partner-owned HTTPS APIs (`transport: "http_get"`, **read-only `"GET"` only**) or MCP endpoints (`transport: "mcp"`):
   - `name` (required), `description` (required, `<= 300` chars)
