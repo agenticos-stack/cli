@@ -18,6 +18,7 @@ import { loadSpecialistBundle, withCompiledFunctionEntries } from "../specialist
 import {
   evalCommand,
   evalSuiteSchema,
+  validateLiveEvaluation,
   type EvalCommandResult,
   type EvalEvaluator,
 } from "./eval.js";
@@ -653,14 +654,17 @@ export async function publishCommand(
         };
       } | null;
       const remoteEval = evalBody?.data?.eval;
-      if (
-        options.live &&
-        (typeof remoteEval?.passed !== "boolean" || remoteEval.deferredCaseIds?.length)
-      ) {
-        throw new CliError(
-          EXIT_CODES.EVAL_FAILED,
-          "No completed live evaluation was returned. Submission blocked.",
-        );
+      if (options.live) {
+        const suiteFile = bundle.files.find((file) => file.path === bundle.manifest.evalsFile);
+        if (!suiteFile) {
+          throw new CliError(EXIT_CODES.EVAL_FAILED, "Saved evaluation suite is missing. Submission blocked.");
+        }
+        const suite = evalSuiteSchema.parse(JSON.parse(suiteFile.content));
+        const receipt = validateLiveEvaluation(evalBody, suite.cases.map((entry) => entry.id));
+        if (!receipt.eval.passed || !receipt.evalRun.readyToSubmit ||
+            receipt.eval.passRate < (options.threshold ?? suite.passThreshold)) {
+          throw new CliError(EXIT_CODES.EVAL_FAILED, "Server-side live evaluation did not pass. Submission blocked.");
+        }
       }
       if (remoteEval?.deferredCaseIds?.length) {
         warnings.push(

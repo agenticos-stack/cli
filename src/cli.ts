@@ -494,6 +494,16 @@ export async function runCli(
           env,
           fetchImpl,
         });
+        if (!result.passed && !parsed.json && boolFlag(parsed.flags, "trace")) {
+          for (const c of result.results) {
+            io.stderr(`  [${c.passed ? "PASS" : "FAIL"}] ${c.id}\n`);
+            for (const t of c.toolsCalled ?? []) {
+              io.stderr(`      tool ${t.ok ? "ok" : "err"}: ${t.name} (${t.latencyMs}ms)${t.summary ? ` — ${t.summary}` : ""}\n`);
+              if (t.steps) io.stderr(`        steps: ${JSON.stringify(t.steps)}\n`);
+              if (t.resultStatus) io.stderr(`        result (${t.resultStatus})${t.resultJson !== undefined ? `: ${t.resultJson}` : ""}\n`);
+            }
+          }
+        }
         if (!result.passed) {
           throw new CliError(
             EXIT_CODES.EVAL_FAILED,
@@ -525,6 +535,8 @@ export async function runCli(
                 io.stdout(
                   `      tool ${t.ok ? "ok" : "err"}: ${t.name} (${t.latencyMs}ms)${t.summary ? ` — ${t.summary}` : ""}\n`,
                 );
+                if (t.steps) io.stdout(`        steps: ${JSON.stringify(t.steps)}\n`);
+                if (t.resultStatus) io.stdout(`        result (${t.resultStatus})${t.resultJson !== undefined ? `: ${t.resultJson}` : ""}\n`);
               }
               if (c.surfacesRendered && c.surfacesRendered.length > 0) {
                 io.stdout(`      surfaces: ${c.surfacesRendered.join(", ")}\n`);
@@ -543,11 +555,6 @@ export async function runCli(
           if (result.skippedLiveAssertions && result.skippedLiveAssertions.length > 0) {
             io.stderr(
               `Warning: Local static eval skipped live-only assertion(s): ${result.skippedLiveAssertions.join(", ")}. Run "agenticos publish --draft && agenticos eval --live --judge" to verify them.\n`,
-            );
-          }
-          if (result.skippedLiveCases && result.skippedLiveCases > 0) {
-            io.stderr(
-              `Warning: Suite defines ${result.suiteTotalCases ?? result.total + result.skippedLiveCases} eval cases, but --live runs the first ${result.total} (${result.skippedLiveCases} skipped). Run \`agenticos test --draft\` to verify additional cases.\n`,
             );
           }
         }
