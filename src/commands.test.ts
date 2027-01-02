@@ -1898,6 +1898,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fileReading: true,
       email: true,
       googleDrive: true,
+      websiteFormSubmissionsRead: true,
     };
     writeFileSync(manifestPath, `${JSON.stringify(customManifest, null, 2)}\n`, "utf8");
 
@@ -1912,6 +1913,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fileReading: true,
       email: true,
       googleDrive: true,
+      websiteFormSubmissionsRead: true,
     });
 
     const badDir = join(workspace, "bad-caps-bot");
@@ -1936,6 +1938,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fileReading: true,
       email: true,
       googleDrive: true,
+      websiteFormSubmissionsRead: true,
     });
 
     const apiKey = ["aosk", "live", "capsroundtrip123"].join("_");
@@ -1995,6 +1998,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
                   fileReading: true,
                   email: true,
                   googleDrive: true,
+                  websiteFormSubmissionsRead: true,
                 },
                 pricing: { mode: "tokens_only", priceCents: 0, currency: "HKD" },
                 evalsFile: "evals.json",
@@ -2042,6 +2046,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fileReading: true,
       email: true,
       googleDrive: true,
+      websiteFormSubmissionsRead: true,
     });
     expect(
       (
@@ -2078,6 +2083,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fileReading: true,
       email: true,
       googleDrive: true,
+      websiteFormSubmissionsRead: true,
     });
     const diskManifest = JSON.parse(
       readFileSync(join(pullDir, MANIFEST_FILENAME), "utf8"),
@@ -2091,6 +2097,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
       fileReading: true,
       email: true,
       googleDrive: true,
+      websiteFormSubmissionsRead: true,
     });
   });
 
