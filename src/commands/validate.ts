@@ -887,6 +887,7 @@ export function validateCommand(options: ValidateCommandOptions = {}): ValidateC
         miniAppContent,
         "mini-app",
         loaded.manifest.miniApp.entry,
+        loaded.manifest.roleId,
       );
       for (const diag of sandboxCheck.errors) errors.push(diag.message);
       for (const diag of sandboxCheck.warnings) warnings.push(diag.message);

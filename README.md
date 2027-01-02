@@ -1291,6 +1291,39 @@ Example migration (`storage/0001-init.json`):
 - `await window.agenticosCanvas.scanQr(opts?)` — Host-mediated QR code scanner modal gated on `capabilities.qrScanner: true` for authenticated Mini-Apps. Opens a lazy-loaded camera (`getUserMedia` + `jsQR`) + manual text-code fallback dialog on the host (never granting camera permissions to the opaque sandbox iframe) and resolves `{ value: string, source: "camera" | "manual" }` (or rejects with `err.code === "cancelled"` on Cancel/Escape). In `agenticos dev`, opens a simulated manual prompt stub.
 - `window.agenticosCanvas.sendAction(action, payload?, label?)` — Triggers a chat turn (or prefills the composer when `payload.mode === "prefill"`).
 - `window.agenticosCanvas.onHostMessage(handler)` — Receives host events pushed into the Mini-App (buffered if sent before registration), including assistant replies and `{ kind: "artifacts_changed", roleId, at }` notifications after chat turns or draft creation.
+ 
+#### Typed handoffs between Mini-Apps
+
+Handoffs are **review-only drafts**, not instructions to send, save, publish, approve, or overwrite anything. In the HTML `<head>`, declare each offered target/type and each accepted type using exactly this attribute order and double quotes:
+
+```html
+<meta name="agenticos-handoff-offer" content="invoice-maker:invoice-draft.v1">
+<meta name="agenticos-handoff-accept" content="email-draft.v1">
+```
+
+Use at most 12 offers and 12 accepts, with no duplicates or self-targets. Role IDs are lowercase ASCII kebab-case, begin with a letter, and are at most 80 characters; type stems follow the same rules, are at most 64 characters, and end in `.v1`. Do not include whitespace in `content`; other versions are unsupported.
+
+Reserve numeric `Cents` and `Bps` suffixes for integer hundredths. Review shows `unitPriceCents: 125050` as `1250.50` and `taxBps: 875` as `8.75%`; edited values return to the receiver as integers.
+
+Only offer when `host.handoffEnabled === true`, where `host = window.agenticosCanvas`. Handoffs are available only in signed-in published apps, not draft previews or legacy bridges. Otherwise hide or disable the control; do not fall back to a chat submission:
+
+```js
+if (host.handoffEnabled === true) {
+  host.sendAction("offerHandoff", {
+    targetRoleId: "invoice-maker",
+    type: "invoice-draft.v1",
+    sourceRef: "quote:123",
+    fields: { clientName: "Example", currency: "USD", items: [{ description: "Service", quantity: 1, unitPriceCents: 1000 }], taxBps: 0 }
+  }, "Review invoice draft");
+}
+```
+
+The host checks source and target declarations and target availability, presents an editable review, and attaches verified provenance. The receiver registers `host.onHostMessage(handler)` and handles `{ kind: "handoff", id, sourceRoleId, sourceRef, type, fields }` separately from assistant messages. Validate all envelope fields and business-specific constraints locally, display `sourceRoleId` and `sourceRef`, and require an intentional apply action. Preserve unsaved edits and saved drafts, including while initial loading is pending; never render incoming fields as raw HTML.
+
+The serialized offer is limited to 16,384 UTF-8 bytes. `sourceRef` is a nonempty opaque reference matching `/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/`, not a URL or personal data. `fields` contains 1–12 camelCase keys with nonblank strings up to 2,000 characters, nonnegative safe integers, or arrays of 1–25 records with 1–8 string/integer scalar fields each. Text may contain newlines and tabs but no other control characters. Do not include recipient, approval, instruction, action, or status fields. Validate domain rules independently; for example, invoice totals must be recomputed and currency supported. Never infer consent, payment, or approval.
+
+`agenticos validate` checks canonical declarations, limits, self-targeting, and detectable sender/receiver integration. Static checks cannot prove guards, review behavior, payload safety, or business validation: reviewers must exercise both applications, unavailable-host behavior, edited previews, provenance, conflicts, validation failures, and the explicit acceptance boundary. A handoff does not grant authority for any downstream action; the receiving app's normal user approval remains required.
+
 
 ### Private releases
 
