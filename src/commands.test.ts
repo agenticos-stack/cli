@@ -179,6 +179,54 @@ describe("partner-cli commands & end-to-end workflows", () => {
     expect(dryRun.warnings).toEqual(expect.arrayContaining(result.warnings));
   });
 
+  it("advises on literal artifact statuses and editable forms without requiring read-only storage", () => {
+    const warnings = (html: string) => validateSandboxHtml(html, "mini-app", "app.html").warnings;
+    const editable = warnings(`<input><button>JSON</button><script>
+      const bridge = window.agenticosCanvas;
+      bridge.artifacts.create({ title: "Invoice", status: "paid" });
+    </script>`);
+    expect(editable).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "sandbox_artifact_status",
+          message: expect.stringContaining("paid"),
+        }),
+        expect.objectContaining({
+          code: "sandbox_mutable_form_review",
+          message: expect.stringContaining("collision"),
+        }),
+        expect.objectContaining({ code: "sandbox_technical_label" }),
+      ]),
+    );
+    for (const status of ["draft", "reviewed", "archived"]) {
+      expect(
+        warnings(`<script>bridge.artifacts.patch(id, {status: "${status}"})</script>`),
+      ).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: "sandbox_artifact_status" })]),
+      );
+    }
+    expect(warnings(`<span>SQLite Mode B · Active</span><small>app-storage/v1</small>`)).toEqual([
+      expect.objectContaining({ code: "sandbox_technical_label" }),
+    ]);
+    expect(warnings(`<style>select { appearance: none }</style>`)).toEqual([
+      expect.objectContaining({ code: "sandbox_select_affordance" }),
+    ]);
+    expect(
+      warnings(`<script>
+      bridge.artifacts.create({title: "status: 'paid'", status: "draft", data: {status: "paid"}});
+    </script>`),
+    ).toEqual([]);
+    expect(
+      warnings(`<input><script>
+      const help = "artifacts.create({ status: 'paid' })";
+      bridge.artifacts.list({status: filter});
+    </script><!-- <button>JSON</button> -->`),
+    ).toEqual([]);
+    expect(warnings(`<script>bridge.artifacts.patch(id, { status: "paid" })</script>`)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "sandbox_artifact_status" })]),
+    );
+  });
+
   it("distinguishes style advice from blocked external imports and ignores non-style colors", () => {
     for (const kind of ["template", "mini-app"] as const) {
       const result = validateSandboxHtml(
@@ -4925,7 +4973,6 @@ describe("previewCommand and CLI preview subcommands", () => {
       dir, live: true, apiUrl: "https://api.example.test", apiKey: "key", fetchImpl: mockFetch,
     })).rejects.toThrow(/cover all saved cases/);
     expect(calledUrls.filter((u) => u.endsWith("/submit"))).toHaveLength(submitsBefore);
-
     // Local schema/security validate STILL blocks --draft and --live when a secret is leaked
     writeFileSync(
       join(dir, "prompts/system.md"),

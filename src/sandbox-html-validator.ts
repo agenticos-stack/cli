@@ -120,12 +120,11 @@ function stripJsComments(code: string): string {
   return out;
 }
 
-// Network diagnostics concern executable calls, not quoted help text. Leave template
-// literals intact: ${...} can contain executable code. Keep strings on the original
-// surface for checks that use literal values (e.g. the agenticos: message prefix).
-function networkSurface(code: string): string {
-  if (!/fetch|XMLHttpRequest|WebSocket|EventSource/.test(code)) return code;
-  return code.replace(/"(?:[^"\\\r\n]|\\[\s\S])*"|'(?:[^'\\\r\n]|\\[\s\S])*'/g, " ");
+// Keep offsets for literal property checks. Template literals may contain executable ${...}.
+function executableSurface(code: string): string {
+  return code.replace(/"(?:[^"\\\r\n]|\\[\s\S])*"|'(?:[^'\\\r\n]|\\[\s\S])*'/g, (text) =>
+    " ".repeat(text.length),
+  );
 }
 
 function stripCssComments(css: string): string {
@@ -372,6 +371,13 @@ export function validateSandboxCssAdvisories(
     });
   }
   const screen = screenCss(cleanCss);
+  if (/\bselect\b[^{}]*\{[^{}]*\bappearance\s*:\s*none\b/i.test(screen)) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_select_affordance",
+      message: `${prefix}Keep native select dropdowns discoverable. Preserve the picker arrow, keyboard focus and touch picker when applying custom styles.`,
+    });
+  }
   const wideRule = /([^{}]+)\{([^{}]*)\}/g;
   const narrowScreen = /@(?:media|container)\b[^{]*(?:max-width|width\s*<)/i.test(screen);
   for (let match = wideRule.exec(screen); match; match = wideRule.exec(screen)) {
@@ -470,6 +476,49 @@ export function validateSandboxHtml(
   }
   const jsSurface = jsChunks.join("\n");
 
+  // Literal statuses in direct artifact calls are checkable; dynamic expressions
+  // and statuses elsewhere in the application may have different meanings.
+  const executable = executableSurface(jsSurface);
+  const artifactCall =
+    /\bartifacts\s*\.\s*(?:create|patch|list)\s*\(\s*(?:[^,{}();]+,\s*)?\{[^{}]*?\bstatus\s*:/g;
+  for (const call of executable.matchAll(artifactCall)) {
+    const literalStatus = /^\s*(['"])([\w-]{1,64})\1\s*[,}]/.exec(
+      jsSurface.slice(call.index + call[0].length),
+    );
+    if (literalStatus && !["draft", "reviewed", "archived"].includes(literalStatus[2]!)) {
+      warnings.push({
+        level: "warning",
+        code: "sandbox_artifact_status",
+        message: `${prefix}Artifact status "${literalStatus[2]}" is not supported. Use draft, reviewed or archived; keep domain-specific status in data instead.`,
+      });
+      break;
+    }
+  }
+
+  if (
+    /<(?:input|textarea|select)\b/i.test(markup) &&
+    /\b(?:artifacts|db)\s*\.\s*(?:create|patch|update)\s*\(/.test(executable) &&
+    !/\b(?:sessionDraft|storage)\s*\.\s*set\s*\(/.test(executable)
+  ) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_mutable_form_review",
+      message: `${prefix}Review this editable form: preserve unsaved drafts across reload when available, validate before saving, and keep new records distinct from edits with collision handling. Verify both locales, aligned hints and responsive keyboard navigation manually.`,
+    });
+  }
+
+  if (
+    /<(button|label|option|h[1-6]|span|small)\b[^>]*>\s*(?:JSON|payload|schema|API response|debug|(?:SQLite\s+)?Mode B(?:\s*·\s*\w+)?|app-storage\/v\d+)\s*<\/\1\s*>/i.test(
+      markup,
+    )
+  ) {
+    warnings.push({
+      level: "warning",
+      code: "sandbox_technical_label",
+      message: `${prefix}A visible technical UI label was detected. Replace it with a task-oriented label in English and zh-HK, unless the technical term is essential to the user's task.`,
+    });
+  }
+
   // Build comment-stripped CSS surface.
   const cssChunks: string[] = styles.map((style) => stripCssComments(style.body));
   const cssSurface = cssChunks.join("\n");
@@ -484,7 +533,7 @@ export function validateSandboxHtml(
     errors.push({
       level: "error",
       code: "sandbox_storage_api",
-      message: `${prefix}Blocked sandbox browser API (${storageMatches.join(", ")}). Use window.agenticosCanvas.storage or window.agenticosCanvas.sendAction instead.`,
+      message: `${prefix}Blocked sandbox browser API (${storageMatches.join(", ")}). For temporary device-only drafts use the optional window.agenticosCanvas.sessionDraft bridge; otherwise use an appropriate host bridge or in-memory state.`,
     });
   }
 
@@ -549,7 +598,7 @@ export function validateSandboxHtml(
 
   // 3. Direct network APIs (blocked by connect-src 'none').
   const networkMatches: string[] = [];
-  const networkCode = networkSurface(jsSurface);
+  const networkCode = executable;
   if (
     /(?<![.\w$])fetch\s*\(/.test(networkCode) ||
     /\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(/.test(networkCode)
