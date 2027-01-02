@@ -2500,9 +2500,9 @@ describe("partner-cli commands & end-to-end workflows", () => {
       category: "business",
     });
 
-    // Extended assertion fields parse cleanly inside evals.json
+    const manifest = JSON.parse(readFileSync(join(specialistDir, MANIFEST_FILENAME), "utf8"));
     writeFileSync(
-      join(specialistDir, "evals.json"),
+      join(specialistDir, manifest.evalsFile),
       JSON.stringify(
         {
           passThreshold: 0.9,
