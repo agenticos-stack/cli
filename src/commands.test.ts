@@ -2594,7 +2594,7 @@ describe("partner-cli commands & end-to-end workflows", () => {
                     name: "Tool + Canvas + Rubric",
                     passed: true,
                     replyPreview: "Pro is US$49.",
-                    toolsCalled: [{ name: "extract_page", ok: true, latencyMs: 120 }],
+                    toolsCalled: [{ name: "extract_page", ok: true, latencyMs: 120, resultStatus: "complete", resultJson: "{}" }],
                     surfacesRendered: ["metrics"],
                     canvasPublished: true,
                     judgeScore: 5,
@@ -3838,7 +3838,7 @@ describe("previewCommand and CLI preview subcommands", () => {
                         toolsCalled: [
                           { name: "search_items", ok: true, latencyMs: 12, summary: "mock ok", resultStatus: "complete", resultJson: '{"items":[1]}' },
                           { name: "redacted", ok: true, latencyMs: 2, resultStatus: "redacted", resultJson: '{"secret":"[redacted]"}' },
-                          { name: "omitted", ok: true, latencyMs: 2, resultStatus: "omitted" },
+                          { name: "required_review_skill", ok: true, latencyMs: 2, resultStatus: "omitted" },
                         ],
                         surfacesRendered: ["table"],
                         canvasPublished: false,
@@ -3877,7 +3877,7 @@ describe("previewCommand and CLI preview subcommands", () => {
           }
           const cases = [{ id: "tool-grounded-lookup", passed: true, toolsCalled: [
             { name: "lookup", ok: true, latencyMs: 1, resultStatus: "complete", resultJson: '{"value":42}' },
-            { name: "hidden", ok: true, latencyMs: 1, resultStatus: "omitted" },
+            { name: "required_review_skill", ok: true, latencyMs: 1, resultStatus: "omitted" },
           ] }];
           return Response.json({ data: {
             eval: { passed: true, passRate: 1, totalCases: 1, passedCases: 1, caseResults: cases },
@@ -4737,6 +4737,7 @@ describe("previewCommand and CLI preview subcommands", () => {
     let returnedCases = cases.map((c) => ({ id: c.id, passed: true, replyPreview: "ok" }));
     let serverPassed = true;
     let readyToSubmit = true;
+    let toolEvidence: Record<string, unknown> | undefined;
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.endsWith("/v2/partners/specialists")) {
@@ -4763,7 +4764,9 @@ describe("previewCommand and CLI preview subcommands", () => {
                 readyToSubmit, totalCount: 11, passedCount: 11,
                 modelLabel: "test-model",
                 totalTokensUsed: 120,
-                cases: returnedCases,
+                cases: returnedCases.map((entry, index) => ({
+                  ...entry, ...(index === 0 && toolEvidence ? { toolsCalled: [toolEvidence] } : {}),
+                })),
               },
             },
           }),
@@ -4799,6 +4802,18 @@ describe("previewCommand and CLI preview subcommands", () => {
       await expect(evalCommand({ dir, live: true, apiKey: "key", fetchImpl: mockFetch })).rejects.toThrow(/cover all saved cases/);
     }
     returnedCases = cases.map((c) => ({ id: c.id, passed: true, replyPreview: "ok" }));
+    for (const evidence of [
+      { name: "lookup", ok: true, latencyMs: 1 },
+      { name: "lookup", ok: true, latencyMs: 1, resultStatus: "omitted" },
+      { name: "lookup", ok: true, latencyMs: 1, resultStatus: "complete", resultJson: "invalid" },
+    ]) {
+      toolEvidence = evidence;
+      await expect(evalCommand({ dir, live: true, apiKey: "key", fetchImpl: mockFetch })).rejects.toThrow(/tool evidence/);
+      serverPassed = false;
+      expect((await evalCommand({ dir, live: true, apiKey: "key", fetchImpl: mockFetch })).passed).toBe(false);
+      serverPassed = true;
+    }
+    toolEvidence = undefined;
     for (const flags of [[false, true], [true, false]]) {
       [serverPassed, readyToSubmit] = flags as [boolean, boolean];
       expect((await evalCommand({ dir, live: true, apiKey: "key", fetchImpl: mockFetch })).passed).toBe(false);

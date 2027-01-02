@@ -198,6 +198,22 @@ export function validateLiveEvaluation(payload: unknown, expectedIds: string[]) 
   ) {
     throw new CliError(EXIT_CODES.EVAL_FAILED, "Live evaluation receipt does not cover all saved cases consistently. Submission blocked.");
   }
+  if (summary.passed && evalRun.readyToSubmit) {
+    for (const entry of evalRun.cases) {
+      for (const tool of entry.toolsCalled ?? []) {
+        if (tool.name === "required_review_skill") continue;
+        if ((tool.resultStatus !== "complete" && tool.resultStatus !== "redacted") ||
+            tool.resultJson === undefined) {
+          throw new CliError(EXIT_CODES.EVAL_FAILED, `Live evaluation tool evidence is incomplete for case "${entry.id}". Submission blocked.`);
+        }
+        try {
+          JSON.parse(tool.resultJson);
+        } catch {
+          throw new CliError(EXIT_CODES.EVAL_FAILED, `Live evaluation tool evidence is invalid for case "${entry.id}". Submission blocked.`);
+        }
+      }
+    }
+  }
   return parsed.data.data;
 }
 
