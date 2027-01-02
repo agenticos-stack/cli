@@ -1112,6 +1112,10 @@ Use steps for ordered work and a labeled More menu for occasional commands. Esca
 
 Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and written zh-HK. Use the shared `--field-text` size (16px below 768px, 13px otherwise), 44px touch targets and local scrolling for wide tables. Check keyboard operation, edits across mode changes, close/reopen and export. Test Reload separately: it restarts the frame.
 
+Align adjacent controls even when labels wrap or only one has a hint, using subgrid or equivalent; keep associated hints and errors below controls. Use native labeled select dropdowns, neutral borders, visible focus and single-line controls at least 36px high. Preserve native select arrows and host picker styling: do not use `appearance: none`, duplicate chevrons or JavaScript select menus. Preserve print styles and keep narrow and wide navigation consistent.
+
+For editable work, validate required fields and domain bounds before saving; show actionable localized errors without losing input. Keep new and edit identities separate, detect collisions and stale revisions, and offer recovery without overwriting. Recover matching unsaved drafts after Reload when available; read-only apps do not need storage. Label drafts, local exports and saved results accurately.
+
 #### Bundle files
 
 Ship a rich client-side studio sidebar (`app/index.html`, max 200 KiB HTML) plus optional companion static/WASM assets hosted in R2 (up to **16 files**, **2 MiB per file**, **8 MiB total**; allowlisted extensions: `.js`, `.mjs`, `.wasm`, `.webp`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.json`, `.css`, `.woff2`):
@@ -1135,13 +1139,14 @@ Companion assets are uploaded to R2 on `agenticos publish`, downloaded on `agent
 Inside `/canvas-sandbox.html` (and `agenticos dev`), Mini-Apps and interactive Canvas pages receive `window.agenticosCanvas`:
 
 - `window.agenticosCanvas.locale` — Active UI locale (`"en"` or `"zh-HK"`).
+- Optional `window.agenticosCanvas.sessionDraft.get()`, `.set(json)` and `.clear()` — Promises for device-only tab drafts, limited to 256 KiB JSON and host-scoped per signed-in user and role. Do not include attachments. Feature-detect the bridge and handle rejection using memory-only state; never send offline draft data to a server. This is not a saved record.
 - `window.agenticosCanvas.assets` — Read-only `{ [filename]: publicUrl }` map of bundled `miniApp.assets[]` (zero external CDN or separate `assets-worker` needed!). Use directly in `<img src>`, `<script src>`, `<link rel="stylesheet">`, or `@font-face`.
 - `await window.agenticosCanvas.fetchAsset(name)` — Host-mediated binary loader returning `Promise<ArrayBuffer>` for any declared `miniApp.assets[]` file (ideal for `WebAssembly.instantiate(...)`, Blob Web Workers, and JSON datasets while preserving strict `connect-src 'none'` anti-exfiltration CSP).
 - `window.agenticosCanvas.storage` — Host-persisted async key-value store scoped strictly to `(userId, roleId, threadId)` (max 64 KiB total / 64 keys per thread):
   - `await window.agenticosCanvas.storage.get(key)` → stored JSON value or `null`
   - `await window.agenticosCanvas.storage.set(key, value)` → persists across reloads
   - `await window.agenticosCanvas.storage.delete(key)` → removes key
-- `window.agenticosCanvas.artifacts` — Host-persisted cross-thread structured records scoped to `(userId, roleId)` when `capabilities.structuredRecords: true` (max 128 KiB JSON per record, opaque to the platform):
+- `window.agenticosCanvas.artifacts` — Host-persisted cross-thread structured records scoped to `(userId, roleId)` when `capabilities.structuredRecords: true` (max 128 KiB JSON per record, opaque to the platform). Supported statuses are `draft`, `reviewed`, and `archived`; store domain-specific statuses in `data`:
   - `await window.agenticosCanvas.artifacts.list(params?)` → `Artifact[]` (`{ kind?, status?, query?, limit? }`, `q` alias accepted, max 500)
   - `await window.agenticosCanvas.artifacts.get(artifactId)` → `Artifact`
   - `await window.agenticosCanvas.artifacts.create(input)` → `Artifact` (`{ kind?, title, summary?, status?, data? }`)

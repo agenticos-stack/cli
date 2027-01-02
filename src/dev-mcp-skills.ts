@@ -120,6 +120,10 @@ Use steps for ordered work and a labeled More menu for occasional commands. Esca
 
 Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and written zh-HK. Use the shared \`--field-text\` size (16px below 768px, 13px otherwise), 44px touch targets and local scrolling for wide tables. Check keyboard operation, edits across mode changes, close/reopen and export. Test Reload separately: it restarts the frame.
 
+For editable work, preserve unsaved values across Reload using the optional device-only session draft bridge when available; restore only the matching draft, communicate recovery, and fall back to memory if unavailable or rejected. Never upload offline drafts as a fallback. No storage is required for read-only apps. Keep new and edit modes distinct: create a new identity for new work, update the selected record only in edit mode, detect collisions or stale revisions and offer a safe recovery without overwriting. Validate required values and domain bounds before saving, show actionable localized errors and retain the user's input.
+
+Align neighboring controls even when labels wrap or only one field has a hint (subgrid or equivalent); put persistent hints and errors below their controls and associate them accessibly. Use native labeled select dropdowns, neutral borders, visible keyboard focus and single-line controls at least 36px high. Preserve native select arrows and host picker styling: do not use \`appearance: none\`, duplicate chevrons or replace selects with JavaScript menus. Keep navigation and state consistent across narrow and wide layouts. Use task language rather than technical labels; preserve print styles.
+
 ## Zero-CDN Sandbox CSP
 - External \`<script src="https://...">\`, \`<link href="https://...">\`, and CSS \`@import\` from CDNs (\`cdn.tailwindcss.com\`, \`unpkg.com\`, \`cdn.jsdelivr.net\`) are blocked.
 - \`localStorage\`, \`sessionStorage\`, \`document.cookie\`, \`window.open()\`, \`fetch()\`, \`XMLHttpRequest\`, \`WebSocket\`, and \`EventSource\` are blocked by opaque sandbox + \`connect-src 'none'\`.
@@ -129,7 +133,8 @@ Test the panel itself at 360, 390, 768 and 1080 CSS pixels in English and writte
 - \`locale\`: \`"en"\` | \`"zh-HK"\`
 - \`artifact\`: \`{ id, version, inline, canDraft }\`
 - \`storage.get(key)\` / \`set(key, value)\` / \`delete(key)\`: per-thread KV (64 KiB cap)
-- \`artifacts.list/get/create/patch/delete\`: cross-thread records (\`capabilities.structuredRecords: true\`)
+- Optional \`sessionDraft.get()\` / \`sessionDraft.set(json)\` / \`sessionDraft.clear()\`: promises for device-only tab drafts, up to 256 KiB, host-scoped to the signed-in user and role. JSON only; no attachments. Feature-detect and handle rejection with memory-only state; never send offline data to a server. This is not a saved record.
+- \`artifacts.list/get/create/patch/delete\`: cross-thread records (\`capabilities.structuredRecords: true\`); supported statuses are \`draft\`, \`reviewed\`, \`archived\`. Put domain-specific status in \`data\`.
 - \`db.schema/query/aggregate/get/create/update/delete/batch/snapshot/reset\`: per-user SQLite (\`capabilities.appStorage: true\`); columns live on \`record.values\` (NOT \`record.data\`); escaped \`LIKE\` patterns capped at 48 UTF-8 bytes; fails closed (\`403\`) in guest/widget/preview sessions — always fall back gracefully to \`storage\` or local state
 - \`assets\` & \`fetchAsset(name)\`: R2 static/WASM companion assets
 - \`callFunction(name, args)\`: zero-LLM call to this specialist's own bundled \`functions[]\`
@@ -432,7 +437,8 @@ export function getDevMcpPrompt(
               "1. Tier 1 built-in capabilities (`capabilities.*`, `capabilities.connectors[]`) vs Tier 2 bundled `functions[]` / `miniApp` / `templates[]` vs Tier 3 external `tools[]` (zero platform custom tools).",
               "2. Smallest Chat surface required (respecting Chat Portal Chrome Freeze — no duplicate titlebar, composer, history, or fake approval dialogs).",
               "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), zero-CDN CSP, `window.agenticosCanvas` bridge usage, and a layout chosen by task: visual editor, single task, tool picker or records. Describe navigation and the primary action on narrow and wide panels.",
-              "4. Concrete eval cases and verification steps (`agenticos validate`, `agenticos fn test`, `agenticos dev`, `agenticos eval --live`).",
+              "4. Editable drafts across Reload, memory-only fallback, input validation, safe new versus edit and collision recovery; read-only apps need no storage.",
+              "5. Aligned labels, controls and hints, native selects, accessible errors, locale and responsive navigation; concrete verification (`agenticos validate`, `agenticos fn test`, `agenticos dev`, `agenticos eval --live`).",
             ].join("\n"),
           },
         },
@@ -468,7 +474,7 @@ export function getDevMcpPrompt(
               "2. Zero-CDN sandbox compliance in HTML templates & Mini-App (no external CDNs, `localStorage`, `sessionStorage`, `window.open`, `fetch`, or raw `parent.postMessage`).",
               "3. Option A cool-zinc visual tokens (`/canvas-tokens.css`), EN/`zh-HK` locale handling, and `360px` narrow-panel responsiveness.",
               "4. Chat Portal Chrome Freeze compliance (no duplicate host chrome or fake approvals) and `512x512` square raster avatar.",
-              "5. Exercise Mini-App desktop/narrow layouts, mode drafts, Back, Escape, focus restoration and close/reopen. Check that labels distinguish drafts and exports from saved records or Canvas results.",
+              "5. Exercise desktop/narrow layouts, aligned hints and native selects, both locales, Back, Escape and focus restoration. Reload editable work and verify device-only draft recovery, memory-only fallback, validation, new/edit identity and collision handling. Do not require storage for read-only work. Distinguish drafts and exports from saved records or Canvas results.",
             ].join("\n"),
           },
         },
