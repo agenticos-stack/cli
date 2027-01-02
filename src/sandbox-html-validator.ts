@@ -427,7 +427,8 @@ export function validateSandboxHtml(
   html: string,
   kind: SandboxHtmlKind,
   fileLabel?: string,
-): SandboxHtmlValidationResult {
+  roleId?: string,
+ ): SandboxHtmlValidationResult {
   const errors: SandboxHtmlDiagnostic[] = [];
   const warnings: SandboxHtmlDiagnostic[] = [];
   const prefix = fileLabel ? `${fileLabel}: ` : "";
@@ -475,6 +476,64 @@ export function validateSandboxHtml(
     jsChunks.push(stripJsComments(markup));
   }
   const jsSurface = jsChunks.join("\n");
+
+  if (kind === "mini-app") {
+    const issue = (message: string) => errors.push({
+      level: "error",
+      code: "sandbox_handoff",
+      message: `${prefix}${message}`,
+    });
+    const head = /<head\b[^>]*>([\s\S]*?)<\/head\s*>/i.exec(markup);
+    const offers = new Set<string>();
+    const accepts = new Set<string>();
+    const slug = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+    const validType = (type: string) => {
+      const stem = type.endsWith(".v1") ? type.slice(0, -3) : "";
+      return stem.length <= 64 && slug.test(stem);
+    };
+    let offerCount = 0;
+    let acceptCount = 0;
+    for (const match of markup.matchAll(/<meta\b[^>]*>/gi)) {
+      const tag = match[0];
+      const name = getHtmlAttr(tag, "name")?.toLowerCase();
+      if (name !== "agenticos-handoff-offer" && name !== "agenticos-handoff-accept") continue;
+      const offer = name === "agenticos-handoff-offer";
+      if (offer) offerCount++; else acceptCount++;
+      const parsed = /^<meta\s+name="agenticos-handoff-(offer|accept)"\s+content="([^"]*)"\s*\/?>$/.exec(tag);
+      if (!head || match.index! < head.index || match.index! >= head.index + head[0].length || !parsed) {
+        issue(`Handoff meta must be in <head> and use canonical syntax: <meta name="${name}" content="...">.`);
+        continue;
+      }
+      const value = parsed[2]!;
+      const seen = offer ? offers : accepts;
+      if (seen.has(value)) issue(`Duplicate handoff ${offer ? "offer" : "accept"} declaration "${value}".`);
+      seen.add(value);
+      if (offer) {
+        const parts = value.split(":");
+        const target = parts[0] ?? "";
+        if (parts.length !== 2 || target.length > 80 || !slug.test(target) || !validType(parts[1] ?? "")) {
+          issue(`Invalid handoff offer "${value}"; use target-role:type.v1.`);
+        } else if (roleId && target === roleId) {
+          issue(`Handoff offer "${value}" cannot target the same role.`);
+        }
+      } else if (!validType(value)) {
+        issue(`Invalid handoff accept "${value}"; use type.v1.`);
+      }
+    }
+    if (offerCount > 12 || acceptCount > 12) issue("At most 12 handoff offers and 12 accepts are allowed.");
+    const sendOffer = /\bsendAction\s*\(\s*(['"])offerHandoff\1/.test(jsSurface);
+    const receives = /\bkind\s*(?:===|==|!==|!=)\s*(['"])handoff\1|(['"])handoff\2\s*(?:===|==|!==|!=)\s*[\w$.]*\bkind\b/.test(jsSurface);
+    if (offers.size && (!sendOffer || !/\bhandoffEnabled\s*(?:===|!==)\s*true\b/.test(jsSurface))) {
+      issue("Handoff offers require sendAction(\"offerHandoff\", ...) and a handoffEnabled availability guard.");
+    }
+    if (sendOffer && !offers.size) issue("offerHandoff requires a handoff offer declaration.");
+    if (accepts.size && (!/\bonHostMessage\s*\(/.test(jsSurface) || !receives)) {
+      issue("Handoff accepts require onHostMessage and handling kind \"handoff\".");
+    }
+    if (receives && !accepts.size) {
+      issue("Handling handoff messages requires a handoff accept declaration.");
+    }
+  }
 
   // Literal statuses in direct artifact calls are checkable; dynamic expressions
   // and statuses elsewhere in the application may have different meanings.
