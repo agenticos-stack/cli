@@ -1364,7 +1364,7 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     };
     const logItemFnCode = [
       "/**",
-      " * Sandboxed specialist function backed by per-user SpecialistDataDO SQLite (ctx.db).",
+      " * Sandboxed specialist function backed by isolated per-user SQLite (ctx.db).",
       " * Authenticated owners only; fails closed in guest/widget/preview sessions.",
       " */",
       "export default async function logItem(input, ctx) {",
@@ -1407,7 +1407,7 @@ export function initCommand(options: InitCommandOptions): InitCommandResult {
     const summaryStatsFnCode = [
       "/**",
       " * Read-only sandboxed function (readOnly: true) callable directly and in Code Mode (run_js).",
-      " * Aggregates counts and integer totals from per-user SpecialistDataDO SQLite via ctx.db.aggregate.",
+      " * Aggregates counts and integer totals from isolated per-user SQLite via ctx.db.aggregate.",
       " */",
       "export default async function summaryStats(input, ctx) {",
       "  const filters = [];",
