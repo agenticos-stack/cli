@@ -122,6 +122,9 @@ export type DevTurnTrace = {
     ok: boolean;
     latencyMs: number;
     summary?: string | undefined;
+    steps?: unknown[] | undefined;
+    resultStatus?: "complete" | "redacted" | "omitted" | undefined;
+    resultJson?: string | undefined;
   }>;
   surfacesRendered: string[];
   canvasPublished: boolean;
@@ -182,7 +185,7 @@ type CloudTurnResponse = {
   modelLabel?: string | undefined;
   tokensUsed?: number | undefined;
   latencyMs?: number | undefined;
-  toolsCalled?: Array<{ name: string; ok: boolean; latencyMs: number; summary?: string }>;
+  toolsCalled?: DevTurnTrace["toolsCalled"];
   surfacesRendered?: string[];
   surfacePayloads?: unknown[];
   artifact?: unknown;

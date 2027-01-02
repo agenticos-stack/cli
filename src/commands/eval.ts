@@ -79,6 +79,9 @@ export type EvalToolTrace = {
   ok: boolean;
   latencyMs: number;
   summary?: string | undefined;
+  steps?: unknown[] | undefined;
+  resultStatus?: "complete" | "redacted" | "omitted" | undefined;
+  resultJson?: string | undefined;
 };
 
 /** Result of evaluating a single test case. */
@@ -97,9 +100,6 @@ export type EvalCaseResult = {
   skippedLiveAssertions?: string[] | undefined;
 };
 
-/** Maximum number of eval cases executed by the hosted `--live` eval endpoint. */
-export const MAX_LIVE_EVAL_CASES = 10;
-
 /** Aggregated result returned by `evalCommand`. */
 export type EvalCommandResult = {
   passed: boolean;
@@ -114,8 +114,6 @@ export type EvalCommandResult = {
   judgeEnabled?: boolean | undefined;
   skippedLiveAssertions?: string[] | undefined;
   deferredCaseIds?: string[] | undefined;
-  skippedLiveCases?: number | undefined;
-  suiteTotalCases?: number | undefined;
   results: EvalCaseResult[];
 };
 
@@ -131,6 +129,77 @@ export type EvalCommandOptions = ConfigLocationOptions & {
   evaluator?: EvalEvaluator | undefined;
   fetchImpl?: typeof fetch | undefined;
 };
+
+const liveCaseSchema = z.object({
+  id: z.string(),
+  passed: z.boolean(),
+  name: z.string().optional(),
+  note: z.string().optional(),
+  replyPreview: z.string().optional(),
+  toolsCalled: z.array(z.object({
+    name: z.string(),
+    ok: z.boolean(),
+    latencyMs: z.number(),
+    summary: z.string().optional(),
+    steps: z.array(z.unknown()).optional(),
+    resultStatus: z.enum(["complete", "redacted", "omitted"]).optional(),
+    resultJson: z.string().optional(),
+  })).optional(),
+  surfacesRendered: z.array(z.string()).optional(),
+  canvasPublished: z.boolean().optional(),
+  judgeScore: z.number().optional(),
+  judgeGrounded: z.boolean().optional(),
+  judgeReason: z.string().optional(),
+});
+
+const liveResponseSchema = z.object({
+  data: z.object({
+    eval: z.object({
+      passed: z.boolean(),
+      passRate: z.number(),
+      totalCases: z.number().int(),
+      passedCases: z.number().int(),
+      deferredCaseIds: z.array(z.string()).optional(),
+      modelLabel: z.string().optional(),
+      caseResults: z.array(z.object({ id: z.string(), passed: z.boolean() })),
+    }),
+    evalRun: z.object({
+      readyToSubmit: z.boolean(),
+      totalCount: z.number().int(),
+      passedCount: z.number().int(),
+      modelLabel: z.string().optional(),
+      totalTokensUsed: z.number().optional(),
+      judgeEnabled: z.boolean().optional(),
+      cases: z.array(liveCaseSchema),
+    }),
+  }),
+});
+
+/** Reject incomplete or inconsistent hosted receipts, including replies from older capped servers. */
+export function validateLiveEvaluation(payload: unknown, expectedIds: string[]) {
+  const parsed = liveResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new CliError(EXIT_CODES.EVAL_FAILED, "Incomplete live evaluation receipt. Submission blocked; update the hosted service and run evaluation again.");
+  }
+  const { eval: summary, evalRun } = parsed.data.data;
+  const count = expectedIds.length;
+  const passedCount = evalRun.cases.filter((entry) => entry.passed).length;
+  const matching = (cases: Array<{ id: string; passed: boolean }>) =>
+    cases.length === count && cases.every((entry, index) =>
+      entry.id === expectedIds[index] && entry.passed === evalRun.cases[index]?.passed,
+    );
+  if (
+    count === 0 || new Set(expectedIds).size !== count ||
+    !matching(evalRun.cases) || !matching(summary.caseResults) ||
+    summary.totalCases !== count || evalRun.totalCount !== count ||
+    summary.passedCases !== passedCount || evalRun.passedCount !== passedCount ||
+    Math.abs(summary.passRate - passedCount / count) > 1e-9 ||
+    (summary.deferredCaseIds?.length ?? 0) > 0
+  ) {
+    throw new CliError(EXIT_CODES.EVAL_FAILED, "Live evaluation receipt does not cover all saved cases consistently. Submission blocked.");
+  }
+  return parsed.data.data;
+}
 
 const remoteEvalResponseSchema = z.object({
   reply: z.string().optional(),
@@ -331,36 +400,11 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
       );
     }
 
-    const payload = (await evalRes.json()) as {
-      data?: {
-        eval?: {
-          modelLabel?: string;
-          totalTokensUsed?: number;
-          judgeEnabled?: boolean;
-        };
-        evalRun?: {
-          modelLabel?: string;
-          totalTokensUsed?: number;
-          judgeEnabled?: boolean;
-          cases?: Array<{
-            id: string;
-            name?: string;
-            passed: boolean;
-            note?: string;
-            replyPreview?: string;
-            toolsCalled?: EvalToolTrace[];
-            surfacesRendered?: string[];
-            canvasPublished?: boolean;
-            judgeScore?: number;
-            judgeGrounded?: boolean;
-            judgeReason?: string;
-          }>;
-        };
-      };
-    };
-
-    const evalRun = payload.data?.evalRun;
-    const serverCases = evalRun?.cases ?? [];
+    const { eval: serverEval, evalRun } = validateLiveEvaluation(
+      await evalRes.json(),
+      suite.cases.map((entry) => entry.id),
+    );
+    const serverCases = evalRun.cases;
     const mappedResults: EvalCaseResult[] = serverCases.map((entry) => ({
       id: entry.id,
       ...(entry.name ? { name: entry.name } : {}),
@@ -379,24 +423,21 @@ export async function evalCommand(options: EvalCommandOptions = {}): Promise<Eva
     const passedCount = mappedResults.filter((entry) => entry.passed).length;
     const failedCount = total - passedCount;
     const passRate = total === 0 ? 0 : passedCount / total;
-    const skippedLiveCases =
-      suite.cases.length > MAX_LIVE_EVAL_CASES ? suite.cases.length - MAX_LIVE_EVAL_CASES : 0;
     return {
-      passed: passRate >= threshold && total > 0,
+      passed: serverEval.passed && evalRun.readyToSubmit && passRate >= threshold && total > 0,
       passRate,
       threshold,
       total,
       passedCount,
       failedCount,
       mode: "live",
-      ...((evalRun?.modelLabel ?? payload.data?.eval?.modelLabel)
-        ? { modelLabel: evalRun?.modelLabel ?? payload.data?.eval?.modelLabel }
+      ...((evalRun.modelLabel ?? serverEval.modelLabel)
+        ? { modelLabel: evalRun.modelLabel ?? serverEval.modelLabel }
         : {}),
       ...(evalRun?.totalTokensUsed !== undefined
         ? { totalTokensUsed: evalRun.totalTokensUsed }
         : {}),
       ...(evalRun?.judgeEnabled !== undefined ? { judgeEnabled: evalRun.judgeEnabled } : {}),
-      ...(skippedLiveCases > 0 ? { skippedLiveCases, suiteTotalCases: suite.cases.length } : {}),
       results: mappedResults,
     };
   }

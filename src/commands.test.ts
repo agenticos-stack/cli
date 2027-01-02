@@ -3808,11 +3808,14 @@ describe("previewCommand and CLI preview subcommands", () => {
                 ok: true,
                 data: {
                   eval: {
+                    passed: true, passRate: 1, totalCases: 1, passedCases: 1,
+                    caseResults: [{ id: "tool-grounded-lookup", passed: true }],
                     modelLabel: "gemini-2.5-flash",
                     totalTokensUsed: 200,
                     judgeEnabled: true,
                   },
                   evalRun: {
+                    readyToSubmit: true, totalCount: 1, passedCount: 1,
                     modelLabel: "gemini-2.5-flash",
                     totalTokensUsed: 200,
                     judgeEnabled: true,
@@ -3822,7 +3825,9 @@ describe("previewCommand and CLI preview subcommands", () => {
                         passed: true,
                         replyPreview: "Verified item found.",
                         toolsCalled: [
-                          { name: "search_items", ok: true, latencyMs: 12, summary: "mock ok" },
+                          { name: "search_items", ok: true, latencyMs: 12, summary: "mock ok", resultStatus: "complete", resultJson: '{"items":[1]}' },
+                          { name: "redacted", ok: true, latencyMs: 2, resultStatus: "redacted", resultJson: '{"secret":"[redacted]"}' },
+                          { name: "omitted", ok: true, latencyMs: 2, resultStatus: "omitted" },
                         ],
                         surfacesRendered: ["table"],
                         canvasPublished: false,
@@ -3845,7 +3850,36 @@ describe("previewCommand and CLI preview subcommands", () => {
     const out = stdout.join("");
     expect(out).toContain("[PASS] tool-grounded-lookup | judge=95 grounded=true");
     expect(out).toContain("tool ok: search_items (12ms) — mock ok");
+    expect(out).toContain('result (complete): {"items":[1]}');
+    expect(out).toContain('result (redacted): {"secret":"[redacted]"}');
+    expect(out).toContain("result (omitted)");
     expect(out).toContain("surfaces: table");
+    const jsonOutput: string[] = [];
+    const jsonCode = await runCli(
+      ["eval", "--dir", apiDir, "--live", "--json", "--profile", "staging"],
+      {
+        configDir, env: {},
+        io: { stdout: (c) => jsonOutput.push(c), stderr: () => {} },
+        fetchImpl: async (input) => {
+          if (String(input).endsWith("/v2/partners/specialists")) {
+            return Response.json({ data: { specialists: [{ id: "spec_t1", slug: "tool-api-bot" }] } });
+          }
+          const cases = [{ id: "tool-grounded-lookup", passed: true, toolsCalled: [
+            { name: "lookup", ok: true, latencyMs: 1, resultStatus: "complete", resultJson: '{"value":42}' },
+            { name: "hidden", ok: true, latencyMs: 1, resultStatus: "omitted" },
+          ] }];
+          return Response.json({ data: {
+            eval: { passed: true, passRate: 1, totalCases: 1, passedCases: 1, caseResults: cases },
+            evalRun: { readyToSubmit: true, totalCount: 1, passedCount: 1, cases },
+          } });
+        },
+      },
+    );
+    expect(jsonCode).toBe(EXIT_CODES.OK);
+    expect(JSON.parse(jsonOutput.join("")).results[0].toolsCalled).toMatchObject([
+      { resultStatus: "complete", resultJson: '{"value":42}' },
+      { resultStatus: "omitted" },
+    ]);
   });
 
   it("scaffolds, validates, and packs --template function-tool bundles", () => {
@@ -4677,7 +4711,7 @@ describe("previewCommand and CLI preview subcommands", () => {
     );
   });
 
-  it("warns when --live eval skips cases past MAX_LIVE_EVAL_CASES", async () => {
+  it("requires all hosted cases and rejects incomplete and inconsistent receipts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "agenticos-cli-live-cap-"));
     tempDirs.push(dir);
     const { manifest } = initCommand({ targetDir: dir, slug: "live-cap-spec", template: "basic" });
@@ -4689,6 +4723,9 @@ describe("previewCommand and CLI preview subcommands", () => {
     }));
     writeFileSync(evalsPath, JSON.stringify({ passThreshold: 1, cases }, null, 2), "utf8");
 
+    let returnedCases = cases.map((c) => ({ id: c.id, passed: true, replyPreview: "ok" }));
+    let serverPassed = true;
+    let readyToSubmit = true;
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.endsWith("/v2/partners/specialists")) {
@@ -4707,12 +4744,15 @@ describe("previewCommand and CLI preview subcommands", () => {
           JSON.stringify({
             ok: true,
             data: {
+              eval: {
+                passed: serverPassed, passRate: 1, totalCases: 11, passedCases: 11,
+                caseResults: returnedCases,
+              },
               evalRun: {
+                readyToSubmit, totalCount: 11, passedCount: 11,
                 modelLabel: "test-model",
                 totalTokensUsed: 120,
-                cases: cases
-                  .slice(0, 10)
-                  .map((c) => ({ id: c.id, passed: true, replyPreview: "ok" })),
+                cases: returnedCases,
               },
             },
           }),
@@ -4737,10 +4777,21 @@ describe("previewCommand and CLI preview subcommands", () => {
     });
 
     expect(code).toBe(EXIT_CODES.OK);
-    expect(stdout.join("")).toContain("10/10");
-    expect(stderr.join("")).toContain("Suite defines 11 eval cases");
-    expect(stderr.join("")).toContain("1 skipped");
-    expect(stderr.join("")).toContain("agenticos test --draft");
+    expect(stdout.join("")).toContain("11/11");
+    expect(stderr.join("")).not.toContain("skipped");
+    for (const bad of [
+      returnedCases.slice(0, 10),
+      [...returnedCases, { id: "extra", passed: true, replyPreview: "ok" }],
+      [...returnedCases.slice(0, 10), returnedCases[0]!],
+    ]) {
+      returnedCases = bad;
+      await expect(evalCommand({ dir, live: true, apiKey: "key", fetchImpl: mockFetch })).rejects.toThrow(/cover all saved cases/);
+    }
+    returnedCases = cases.map((c) => ({ id: c.id, passed: true, replyPreview: "ok" }));
+    for (const flags of [[false, true], [true, false]]) {
+      [serverPassed, readyToSubmit] = flags as [boolean, boolean];
+      expect((await evalCommand({ dir, live: true, apiKey: "key", fetchImpl: mockFetch })).passed).toBe(false);
+    }
   });
 
   it("skips dummy local static eval on publish --draft and --live while still enforcing local validate", async () => {
@@ -4771,6 +4822,7 @@ describe("previewCommand and CLI preview subcommands", () => {
     );
 
     let uploadBody: Record<string, unknown> | null = null;
+    let incompleteReceipt = false;
     const calledUrls: string[] = [];
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -4790,7 +4842,10 @@ describe("previewCommand and CLI preview subcommands", () => {
         return new Response(
           JSON.stringify({
             ok: true,
-            data: { eval: { passed: true, passRate: 1, totalCases: 1, passedCases: 1 } },
+            data: {
+              eval: { passed: true, passRate: 1, totalCases: 1, passedCases: 1, caseResults: [{ id: "real-calc", passed: true }] },
+              evalRun: { readyToSubmit: true, totalCount: 1, passedCount: 1, cases: incompleteReceipt ? [] : [{ id: "real-calc", passed: true }] },
+            },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -4830,6 +4885,13 @@ describe("previewCommand and CLI preview subcommands", () => {
     expect(liveRes.evalSummary.passedCount).toBe(1);
     expect(liveRes.evalSummary.total).toBe(1);
     expect(calledUrls.some((u) => u.endsWith("/spec_math_1/eval"))).toBe(true);
+
+    incompleteReceipt = true;
+    const submitsBefore = calledUrls.filter((u) => u.endsWith("/submit")).length;
+    await expect(publishCommand({
+      dir, live: true, apiUrl: "https://api.example.test", apiKey: "key", fetchImpl: mockFetch,
+    })).rejects.toThrow(/cover all saved cases/);
+    expect(calledUrls.filter((u) => u.endsWith("/submit"))).toHaveLength(submitsBefore);
 
     // Local schema/security validate STILL blocks --draft and --live when a secret is leaked
     writeFileSync(

@@ -295,7 +295,7 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
               modelLabel: "gemini-2.5-flash",
               tokensUsed: 120,
               latencyMs: 55,
-              toolsCalled: [{ name: "search_items", ok: true, latencyMs: 18, summary: "2 items" }],
+              toolsCalled: [{ name: "search_items", ok: true, latencyMs: 18, summary: "2 items", resultStatus: "redacted", resultJson: '{"items":"[redacted]"}' }],
               surfacesRendered: ["metrics"],
               surfacePayloads: [{ kind: "metrics", title: "KPIs", fallbackText: "Score: 98" }],
               artifact: {
@@ -412,6 +412,10 @@ describe("dev server + Streamable HTTP MCP round-trip", () => {
     expect(traceJson.reloadCount).toBe(1);
     expect(traceJson.lastReloadError).toBeTruthy();
     expect(traceJson.traces).toHaveLength(3);
+    expect(traceJson.traces[0]?.toolsCalled[0]).toMatchObject({
+      resultStatus: "redacted",
+      resultJson: '{"items":"[redacted]"}',
+    });
     assertNoInternalCostLeak(traceJson, "dev-trace");
   });
 
