@@ -2575,10 +2575,16 @@ describe("partner-cli commands & end-to-end workflows", () => {
               eval: {
                 passed: true,
                 passRate: 1,
+                totalCases: 1,
+                passedCases: 1,
+                caseResults: [{ id: "live-1", passed: true }],
                 modelLabel: "Muse Ember 1.1",
                 totalTokensUsed: 620,
               },
               evalRun: {
+                readyToSubmit: true,
+                totalCount: 1,
+                passedCount: 1,
                 modelLabel: "Muse Ember 1.1",
                 totalTokensUsed: 620,
                 judgeEnabled: true,
@@ -2631,7 +2637,9 @@ describe("partner-cli commands & end-to-end workflows", () => {
         JSON.stringify({
           ok: true,
           data: {
+            eval: { passed: false, passRate: 0, totalCases: 1, passedCases: 0, caseResults: [{ id: "live-1", passed: false }] },
             evalRun: {
+              readyToSubmit: false, totalCount: 1, passedCount: 0,
               modelLabel: "Muse Ember 1.1",
               totalTokensUsed: 200,
               cases: [
@@ -3416,7 +3424,10 @@ describe("previewCommand and CLI preview subcommands", () => {
       }
       if (url.endsWith("/eval")) {
         evalBodySent = JSON.parse(String(init?.body ?? "{}"));
-        return new Response(JSON.stringify({ ok: true, data: { eval: { passed: true } } }), {
+        return new Response(JSON.stringify({ ok: true, data: {
+          eval: { passed: true, passRate: 1, totalCases: 1, passedCases: 1, caseResults: [{ id: "c1", passed: true }] },
+          evalRun: { readyToSubmit: true, totalCount: 1, passedCount: 1, cases: [{ id: "c1", passed: true }] },
+        } }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
